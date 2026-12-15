@@ -1,184 +1,252 @@
 # Quilt — Specification
 
-Version: 0.1 (proposed)
+Version: 0.2 (proposed)
 Status: Awaiting approval before implementation
 
 ## 1. Purpose
 
-Quilt is a native macOS application that joins two or more video clips, in a user-defined order, into a single longer video. The user chooses the output resolution from a list derived from the source clips; the largest source resolution is the upper bound.
+Quilt is a quick, native macOS utility that joins a dropped bundle of videos into a single longer video. The files in one drop are sorted chronologically and stitched automatically. Each drop creates one job; jobs run one at a time in a FIFO queue. The user can pick the maximum resolution or a lower target (1080p, 720p, 480p). Output goes next to the source videos with a short, date-based, unique filename.
+
+The design favors a fast workflow (drop and forget), good output quality at small file sizes (HEVC), and simple, predictable behavior.
 
 ## 2. Scope
 
 ### 2.1 In scope (v1)
 
-- Add local video files by file picker or drag and drop.
-- Inspect each clip (duration, display resolution, frame rate, audio presence) and reject unsupported files.
-- Order clips in a list; reorder, remove, and clear.
-- Choose an output resolution from source-derived candidates, with the maximum source resolution selected by default.
-- Stitch clips sequentially with hard cuts.
-- Export to an MP4 file chosen by the user, with progress, cancellation, and completion actions.
-- Native, single-window SwiftUI app. No menu-bar app, no CLI.
+- Drag and drop of video files onto the window; every drop is one job.
+- All valid videos in a drop are stitched into one output video, in chronological order.
+- Output resolution setting: **Max** (default), **1080p**, **720p**, **480p**; never upscales above the largest source.
+- Queue of jobs with one active export; new drops are queued behind existing work.
+- Cancel queued or currently processing jobs, with confirmation.
+- Automatic output naming and location, with no save panel.
+- HEVC video + AAC audio in MP4, targeting good quality at a modest file size.
+- Progress, completion actions, failure reporting, cleanup of partial files.
 
 ### 2.2 Out of scope (v1)
 
-- Trimming, splitting, transitions, filters, crop-to-fill, speed changes.
-- Titles, overlays, subtitles, background music, audio mixing or normalization.
-- HDR/10-bit output; HDR sources are rejected (see § 5.3).
-- Standard preset resolutions not present in the sources (e.g. offering 1080p when every source is 4K or 720p is not required).
-- Project files or persistence across launches.
-- Batch exports, App Store sandboxing, notarization, Intel builds, automatic updates.
-- Editing in place or writing over a source file.
+- Manual ordering, trimming, splitting, transitions, filters, crop-to-fill, speed changes.
+- Titles, overlays, subtitles, background music, audio mixing, normalization, or crossfades.
+- HDR output; HDR sources are rejected (see § 5.3).
+- Standard-resolution presets beyond the four choices in § 4.3.
+- Folder drops, recursive scanning, file pickers, or non-drag-and-drop ingestion.
+- Queue reordering, pausing, resuming, retrying, or persistence across launches.
+- A job combining files from more than one drop.
+- Batch parallelism (more than one export at a time).
+- App Store sandboxing, notarization, Intel builds, automatic updates.
 
 ## 3. Terminology
 
-- **Clip:** One source video file.
-- **Display size:** Width × height of a clip after applying its rotation metadata, with both dimensions rounded down to even integers (minimum 2). This is what the user perceives as the clip's resolution.
-- **Max canvas:** The display size with the largest pixel area among the current clips. Ties are broken by larger width, then by earliest position in the list. The max canvas defines the output orientation and the resolution ceiling.
-- **Candidate:** A distinct resolution the user may select for the output.
-- **Fit:** Scale uniformly to the largest size that fits inside the canvas, centered, with black bars filling the remaining area. Never crop or stretch.
+- **Drop:** One drag-and-drop operation that delivers one or more files to the window. Each drop creates exactly one job.
+- **Job:** One queued request to stitch all valid videos from one drop into one output file. A job holds its input file URLs, the resolution setting captured at drop time, a state, and progress.
+- **Clip:** A dropped file that has a readable, non-empty SDR video track and is therefore included in a job.
+- **Display size:** A clip's width × height after applying rotation metadata, with each dimension rounded down to an even integer (minimum 2).
+- **Max canvas:** The display size with the largest pixel area among a job's clips. Ties: larger width, then earlier chronological position. The max canvas defines the output orientation and aspect ratio.
+- **Output canvas:** The exact width × height of a job's output, derived from the max canvas and the job's resolution setting (§ 6).
+- **Fit:** Scale uniformly to the largest size that fits inside the output canvas, center it, and fill the remaining area with black. Never crop or stretch.
 
 ## 4. User experience
 
 ### 4.1 Window
 
-- Single window titled **Quilt**, minimum content size 720 × 480 pt.
-- Empty state: a drop area with "Drop videos here" and an **Add Videos…** button.
-- The window remains responsive while inspecting clips and while exporting.
+- Single window titled **Quilt**, minimum content size 560 × 420 pt.
+- Top bar: **Resolution** picker and a short drop hint. The picker is always enabled; changing it affects jobs created by later drops only.
+- Main area: the job queue. When empty, it shows a large drop target: "Drop videos here" with subtext "Each drop becomes one video, stitched in chronological order."
+- Dropping files anywhere on the window is accepted, including while another job is processing.
+- Closing the window quits the app (utility behavior).
 
-### 4.2 Building the clip list
+### 4.2 Drops and jobs
 
-- **Add Videos…** (also File ▸ Add Videos…, ⌘O) opens a multi-select panel accepting movie files.
-- Dragging files from Finder onto the window appends them to the list in the order provided.
-- Non-video files and unreadable files are skipped; one alert lists each rejected filename and reason. Valid clips in the same operation are still added.
-- Each list row shows: filename, duration, display size, frame rate, whether it has audio, a drag handle, and a remove button.
-- Rows can be reordered by drag and drop. Context menu offers **Move Up**, **Move Down**, and **Remove** as accessible alternatives.
-- Clips are inspected asynchronously; while inspection is in progress the row shows a progress indicator and Stitch is disabled.
-- At least two valid clips are required to enable **Stitch Videos…**.
-- A footer shows the clip count and total duration (sum of clip durations).
-- **Clear** removes all clips. It is disabled while exporting.
+- Valid dropped items are regular files. Folders, symlinks to folders, and non-file items are ignored.
+- Duplicate file URLs within the same drop are included once (first occurrence kept).
+- A drop immediately appends one job in **Waiting** state, at the end of the queue. Nothing blocks the drop.
+- A job needs at least two clips; this is validated when the job starts (§ 5.1). A drop with fewer than two valid clips ends as **Failed** with a clear reason and creates no output.
+- Files are never modified, moved, or deleted. Only the new output file is written.
+- The resolution setting at the moment of the drop is stored in the job and does not change afterwards.
 
-### 4.3 Resolution selection
+### 4.3 Resolution picker
 
-- A picker labeled **Resolution** lists the candidates (§ 6) in descending order by area.
-- The first item is the max canvas, badged **Max**, and is selected by default.
-- Each row displays `W × H`; known sizes also show a name: 3840×2160 "4K UHD", 2560×1440 "1440p", 1920×1080 "1080p", 1280×720 "720p", 854×480 "480p" (and the portrait swaps for 2160×3840, 1440×2560, 1080×1920, 720×1280, 480×854).
-- When clips are added or removed, the current selection is kept if it is still a candidate; otherwise selection falls back to the max canvas.
-- At least one candidate always exists once a valid clip is present.
+- Options, in order: **Max** (default), **1080p**, **720p**, **480p**. The minimum selectable target is 480p.
+- **Max** uses the job's max canvas as the output canvas.
+- A numeric option requests that the output's shorter side be that many pixels, preserving the max canvas aspect ratio and never upscaling (§ 6).
+- The picker does not depend on the drops, so it can be set once and forgotten. The actual output resolution of each job is determined when that job starts and is shown on the job row.
 
-### 4.4 Export flow
+### 4.4 Queue
 
-1. **Stitch Videos…** opens a save panel:
-   - Default filename: `Stitched YYYY-MM-DD HH-mm-ss.mp4` (local time).
-   - Default folder: Movies.
-   - Allowed type: MP4. The `.mp4` extension is enforced.
-2. Canceling the save panel returns to the list with no export.
-3. Confirming starts the export to a hidden temporary file next to the destination: `.<output name>.partial.mp4`.
-4. During export: progress bar with percentage, current clip indicator ("Clip 2 of 4"), and **Cancel**. Editing, adding, clearing, and starting another export are disabled.
-5. On success: the temporary file is atomically moved to the destination (replacing an existing file only if the user confirmed replacement in the save panel). A completion panel shows filename, resolution, duration, and file size, with **Reveal in Finder**, **Play**, and **Done**.
-6. On failure: the temporary file is deleted, the destination is left untouched, and an alert states the reason. The clips remain in the list for retry.
-7. On cancel: the export is stopped, the temporary file is deleted, and the app returns to the editable list without an error alert.
-8. Closing the window or quitting during export asks "Cancel export and quit?". Confirming cancels the export, deletes the temporary file, and quits.
+- Jobs run strictly FIFO, one at a time. A job transitions: **Waiting** → **Processing (Inspecting → Encoding)** → **Completed** or **Failed**. Canceled jobs are removed.
+- Each row shows, depending on state:
+  - Waiting: input count, resolution setting, and "Waiting".
+  - Processing: "Inspecting…" or a progress bar with percentage and "Clip X of Y"; the output filename and resolution once known.
+  - Completed: output filename, resolution, duration, file size, and **Reveal in Finder** and **Play** actions.
+  - Failed: a one-line reason and a **Dismiss** action.
+- Skipped invalid files are summarized on the completed row or in the failure reason (e.g. "1 file skipped — unsupported format").
+- Completed and failed rows stay until dismissed, removed by **Clear Finished**, or the app quits. They are not persisted.
+- **Clear Finished** removes all completed and failed rows; it never affects waiting or processing jobs.
+
+### 4.5 Cancellation
+
+- Every waiting or processing row has a **Cancel** action. It always presents a confirmation alert:
+  - Waiting job: "Remove this queued job? Its videos will not be stitched." Confirm button **Cancel Job**; secondary **Keep**.
+  - Processing job: "Cancel the current export? The partial output will be deleted." Confirm button **Cancel Export**; secondary **Keep**.
+- Canceling a waiting job removes it from the queue without touching any files.
+- Canceling a processing job stops encoding, deletes the partial temporary file, removes the job from the queue, and then starts the next waiting job. Canceling is not an error and shows no failure row.
+- Dismissing completed or failed rows needs no confirmation.
+
+### 4.6 Quitting
+
+- If there are waiting or processing jobs, quitting asks "Quit and cancel the remaining jobs?" and warns that the partial output will be deleted. Confirming cancels the active export, deletes its partial file, removes the queue, and quits. Canceling the dialog keeps the app open and leaves the active export running.
+- With no unfinished jobs, quitting happens immediately; completed/failed rows are discarded.
+
+### 4.7 Output location and filename
+
+- Output directory: the directory of the chronologically earliest clip in the job. When all inputs are in one folder, the output lands next to them.
+- Filename: `YYYY-MM-DD-xxxx.mp4`, where:
+  - `YYYY-MM-DD` is the local calendar date of the earliest clip's chronological timestamp (§ 5.2).
+  - `xxxx` is a random 4-character lowercase base-36 identifier (`0-9`, `a-z`).
+- Example: `2026-03-14-k7q2.mp4` (19 characters including extension).
+- Quilt never overwrites an existing file. If the name already exists, a new identifier is generated until the name is free.
+- Output is written to a hidden temporary file in the destination directory, then atomically moved to the final name on success. A partial file is never left at the final path.
 
 ## 5. Functional requirements
 
-### 5.1 Supported inputs
+### 5.1 Input validation
 
-- Containers: `.mov`, `.mp4`, `.m4v`, `.mpg`, `.mpeg`, `.avi`, `.mkv` — accepted if macOS AVFoundation can read them and they contain at least one video track.
-- A clip must have a readable, non-empty video track with positive duration.
-- The first video track is used. Additional video tracks are ignored.
-- If an audio track exists, the first one is used; otherwise the clip contributes silence.
-- Audio-only files, still images, and files without a readable video track are rejected.
+- Accepted containers: `.mov`, `.mp4`, `.m4v`, `.mpg`, `.mpeg`, `.avi`, `.mkv` — accepted only if AVFoundation can read the file and it has at least one video track with positive duration.
+- A file is a valid clip when it has a readable video track with positive duration and is not HDR (§ 5.3).
+- The first video track is used; other video tracks are ignored.
+- If a readable audio track exists, the first one is used; otherwise the clip contributes silence.
+- Invalid files in a drop (unreadable, unsupported codec/container, no video track, zero duration, HDR, folder) are skipped and listed by filename and reason in the job summary. They do not fail the job by themselves.
+- If fewer than two valid clips remain, the job fails with "At least 2 valid videos are required" and the skip details. No output is created.
+- Validation and inspection happen when the job reaches the front of the queue, not at drop time.
 
-### 5.2 Clip timing
+### 5.2 Chronological ordering
 
-- A clip's duration is the duration of its first video track; any leading offset is trimmed so every clip starts at zero.
-- Its audio is taken from the same interval of the source timeline, then padded with silence or trimmed to match the video duration. A/V sync must not drift.
-- Clip durations are kept at source precision; total output duration equals the sum of clip durations within one output frame.
+Clips in a job are sorted oldest first by a single effective timestamp per clip, determined as follows:
 
-### 5.3 Format and color
+1. Embedded creation date exposed by AVFoundation (common metadata creation date, which includes QuickTime creation dates), if present and valid.
+2. Otherwise, the file's filesystem creation date.
+3. Otherwise, the file's content modification date.
+4. If none is available, the file is treated as having timestamp 0 (before all dated files).
 
+Tie-breakers within the same job:
+
+1. Effective timestamp ascending.
+2. Filename ascending using localized standard comparison (case-insensitive, numeric-aware).
+3. Full standardized path ascending.
+
+The timestamp used for sorting is the clip's chronological timestamp; the earliest clip supplies both the output directory and the filename date. Embedded timestamps are absolute; the filename date is rendered in the user's local time zone.
+
+### 5.3 Clip timing and color
+
+- A clip's duration is the duration of its first video track; any leading offset is trimmed so each clip starts at zero.
+- Audio is taken from the same interval of the source timeline and then padded with silence or trimmed to match the video duration. A/V sync must not drift.
+- Clip durations are preserved at source precision; total output duration equals the sum of clip durations within one output frame.
 - Output is 8-bit SDR, Rec.709.
 - SDR sources (8-bit or 10-bit) are accepted and converted to the output format.
-- HDR sources (PQ or HLG transfer characteristics) are rejected with the reason "HDR video is not supported".
-- Source rotation metadata must be applied so the output plays upright with no rotation metadata.
+- HDR sources (PQ or HLG transfer characteristics) are skipped with reason "HDR video is not supported".
+- Source rotation metadata is applied so output frames are upright with no rotation metadata.
 
-### 5.4 Output video
+### 5.4 Output video format and quality
 
-- Container: MP4.
-- Video codec: H.264 (High profile preferred, Main as fallback), 8-bit 4:2:0, SDR Rec.709.
-- Resolution: exactly the selected candidate, in pixels.
-- Frame rate: the highest nominal frame rate among valid clips, capped at 60 fps. Fractional rates (29.97, 59.94) are preserved. If a source reports no usable rate, 30 fps is assumed for it. All clips are conformed to this single output rate; frames are duplicated or dropped as needed.
-- Each clip is fitted into the canvas (§ 3) over a black background.
-- Clips appear in list order, each exactly once, with hard cuts, contiguous timestamps, no gaps or overlaps, and a monotonic timeline starting at zero.
-- Output frames are upright and have the exact selected dimensions.
+- Container: MP4, playable in QuickTime Player and Safari on macOS 14+.
+- Video codec: **HEVC (H.265)**, Main profile, 8-bit 4:2:0, SDR Rec.709. HEVC is chosen over H.264 for materially smaller files at comparable quality.
+- Encoding strategy: single-pass, quality-oriented variable bitrate aimed at roughly **0.07 bits per pixel per frame**: target bitrate ≈ `0.07 × width × height × fps`, clamped to **800 kbps – 25 Mbps**. The bitrate is guidance, not a hard ceiling; quality must not be sacrificed below a visually clean result for typical content. No multi-pass encoding.
+- The HEVC hardware encoder is used when available, with a software fallback. Encoding speed is secondary to quality and file size, but the pipeline must not add avoidable delay or use inefficient intermediate codecs.
+- Resolution: exactly the job's output canvas.
+- Frame rate: highest nominal frame rate among the job's clips, capped at 60 fps. Fractional rates (29.97, 59.94) are preserved. A clip reporting no usable rate is assumed to be 30 fps. All clips are conformed to this single rate; frames are duplicated or dropped as needed.
+- Each clip is fitted into the output canvas over a black background.
+- Clips appear in chronological order, each exactly once, with hard cuts, contiguous timestamps, no gaps or overlaps, and a monotonic timeline starting at zero.
+- Output frames are upright and have the exact output canvas dimensions.
 
 ### 5.5 Output audio
 
-- AAC-LC, 48 kHz, stereo, approximately 192 kbps.
-- Mono sources are played on both channels; sources with more than two channels are downmixed to stereo.
+- AAC-LC, 48 kHz, stereo, 128 kbps.
+- Mono sources play on both channels; sources with more than two channels are downmixed to stereo.
 - Clips without audio produce silence for their full duration.
 - Original levels are preserved. No normalization, crossfades, or mixing.
-- The output has a single continuous audio track spanning the full video duration.
+- The output has one continuous audio track spanning the full video duration.
 
-### 5.6 Metadata and file layout
+### 5.6 Finalization
 
-- The file is playable in QuickTime Player, Safari, and standard H.264/AAC players.
-- `moov` is placed at the start of the file when the exporter supports it (network-optimized MP4).
+- `moov` is placed at the start of the file (network-optimized MP4) when the writer supports it.
 - No source metadata beyond what the encoder writes is copied into the output.
+- The output is moved to its final name only after the encode completes and the file is readable and non-empty. Existing files are never replaced.
+- On failure or cancellation, the temporary file is deleted and the destination directory contains no new partial files.
 
 ## 6. Resolution rules
 
-For the current valid clips:
+### 6.1 Max canvas
+
+For a job's valid clips:
 
 1. Compute each clip's display size.
-2. **Max canvas** = display size with the largest area; tie → larger width; tie → earliest clip.
-3. **Candidates** = every distinct display size `w × h` from the clips where `w ≤ maxCanvas.w` and `h ≤ maxCanvas.h`, plus the max canvas itself (deduplicated by exact dimensions).
-4. Sort candidates by area descending, then width descending, then height descending.
-5. The max canvas is always first. Nothing larger than the max canvas is ever offered, and no non-source preset resolution is invented.
+2. **Max canvas** = display size with the largest area; tie → larger width; tie → earliest chronological clip.
+3. The max canvas's orientation and aspect ratio define the output. There is no uncapped selection beyond it.
 
-The selected candidate becomes the output canvas. Every clip, including those with a different aspect ratio or smaller size, is fitted into it; smaller clips are scaled up when necessary. Clips that do not match the canvas aspect ratio get black bars.
+### 6.2 Applying the resolution setting
 
-### Examples
+Let `short = min(maxW, maxH)`.
 
-| Source display sizes (in list order) | Max canvas | Candidates (default first) |
+- Setting **Max**: output canvas = max canvas.
+- Setting **T** in {480, 720, 1080}:
+  - If `T ≥ short`: output canvas = max canvas (never upscale).
+  - Otherwise scale = `T / short`; output width and height are `maxW × scale` and `maxH × scale`, each rounded to the nearest even integer (ties away from zero), minimum 2.
+- Output dimensions are always even. The output's shorter side is approximately `min(T, short)`; downscaling never takes the shorter side below 480p unless the source max itself is already lower.
+
+The picker offers only Max, 1080p, 720p, and 480p. No arbitrary or source-derived intermediate resolutions are added.
+
+### 6.3 Examples
+
+| Max canvas | Setting | Output canvas |
 |---|---|---|
-| 3840×2160, 1920×1080, 1920×1080, 1280×720 | 3840×2160 | 3840×2160, 1920×1080, 1280×720 |
-| 1920×1080, 1080×1920, 1280×720 | 1920×1080 (area tie with portrait; larger width wins) | 1920×1080, 1280×720 (portrait excluded: height exceeds max height) |
-| 1080×1920, 1080×1920, 720×1280 | 1080×1920 | 1080×1920, 720×1280 |
-| 1440×1080, 1280×720 | 1440×1080 | 1440×1080, 1280×720 |
-| 1919×1079, 1280×720 | 1918×1078 | 1918×1078, 1280×720 |
+| 3840×2160 | Max | 3840×2160 |
+| 3840×2160 | 1080p | 1920×1080 |
+| 3840×2160 | 720p | 1280×720 |
+| 3840×2160 | 480p | 854×480 |
+| 1440×1080 | Max or 1080p | 1440×1080 |
+| 1440×1080 | 720p | 960×720 |
+| 1440×1080 | 480p | 640×480 |
+| 1080×1920 | 720p | 720×1280 |
+| 1080×1920 | 480p | 480×854 |
+| 2560×1080 | 720p | 1706×720 |
+| 640×360 | Max, 1080p, 720p, or 480p | 640×360 |
 
 ## 7. Edge cases and errors
 
 | Condition | Behavior |
 |---|---|
-| Fewer than two valid clips | Stitch disabled |
-| Source unreadable, corrupt, or no video track | Rejected on add with reason |
-| HDR source | Rejected on add with reason |
-| Source file moved or deleted before export | Export fails with an error; partial output removed |
-| Encoder failure or unsupported configuration | Export fails with an error; partial output removed |
-| Insufficient disk space | Export fails with an error; partial output removed |
-| Destination is not writable | Export fails before encoding starts |
-| User cancels save panel | No export |
-| User cancels export | Partial output removed, idle state restored |
-| Output filename collision | Save panel handles confirmation; an existing destination is never modified until success |
-| Source clip has no audio | Its segment is silent |
-| Clip has rotation metadata | Display size and rendered output are upright |
-| Clip dimensions are odd | Rounded down to even for display size and candidates |
-| App quits during export | Prompt to cancel; no partial file left behind |
+| Drop contains fewer than two valid clips | Job fails with reason and skip details; no output |
+| Drop contains some invalid files and at least two valid clips | Invalid files skipped and reported; job completes with the valid clips |
+| Duplicate URL within one drop | Included once |
+| Folder, alias to a folder, or non-file item dropped | Ignored |
+| HDR source | Skipped with "HDR video is not supported" |
+| Source file moved or deleted before its job starts | Treated as invalid; skip; job fails if fewer than two valid clips remain |
+| Source file becomes unreadable during export | Export fails; partial file deleted; job marked Failed |
+| Encoder failure or unsupported configuration | Export fails; partial file deleted; job marked Failed |
+| Insufficient disk space | Export fails; partial file deleted; job marked Failed |
+| Output directory not writable | Job fails before encoding starts |
+| Output name collision | Identifier regenerated until free; existing files untouched |
+| Cancel waiting job | Confirmation, then removed; no files touched |
+| Cancel processing job | Confirmation, then export stops, partial file deleted, job removed, next job starts |
+| Cancel confirmation declined | Job continues unchanged (encoding is not paused) |
+| Quit with waiting or processing jobs | Confirmation; confirm cancels all unfinished jobs, deletes partial, quits |
+| Quit with no unfinished jobs | Quits immediately |
+| Clip has no audio | Its segment is silent |
+| Clip has rotation metadata | Display size and output are upright |
+| Clip dimensions are odd | Display size rounded down to even |
+| All clips in a job are from different folders | Output goes to the earliest clip's folder |
 
 ## 8. Technical design
 
 ### 8.1 Platform and build
 
-- Swift 6 toolchain, SwiftPM executable product named `Quilt`, macOS deployment target 14.0, Apple Silicon (`arm64`).
-- Frameworks: SwiftUI, AppKit, AVFoundation, CoreMedia, CoreVideo, UniformTypeIdentifiers. No third-party packages and no bundled `ffmpeg`.
+- Swift 6 toolchain, SwiftPM executable product `Quilt`, macOS deployment target 14.0, Apple Silicon (`arm64`).
+- Frameworks: SwiftUI, AppKit, AVFoundation, CoreMedia, CoreVideo, CoreImage, UniformTypeIdentifiers. No third-party packages and no bundled `ffmpeg`.
 - The machine has Command Line Tools only (no Xcode), so the app must build with `swift build` and be packaged by `scripts/bundle.sh`:
-  - Builds release binary.
+  - Builds the release binary.
   - Creates `build/Quilt.app/Contents/{MacOS,Resources}`.
   - Writes `Info.plist` (bundle id `dev.quilt.Quilt`, name Quilt, executable Quilt, minimum system 14.0, high resolution capable, document types for movie files).
   - Ad-hoc signs the bundle (`codesign --force --sign -`).
-- App is not sandboxed and requests no entitlements beyond user-selected file access.
+- Not sandboxed; no entitlements beyond user-selected file access.
 
 ### 8.2 Structure
 
@@ -186,73 +254,98 @@ The selected candidate becomes the output canvas. Every clip, including those wi
 Package.swift
 Sources/Quilt/
   QuiltApp.swift            App entry point, window, commands
-  Models/                   Clip, ClipStatus, ResolutionOption
+  Models/
+    Clip.swift              Clip metadata and validation status
+    Job.swift               Job, state, resolution setting
   Services/
-    MediaInspector.swift    AVFoundation probe and validation
-    ResolutionPlanner.swift Pure candidate calculation
+    MediaInspector.swift    AVFoundation probe, validation, skip reasons
+    Chronology.swift        Timestamp selection and deterministic sort
+    ResolutionPlanner.swift Max canvas, display sizes, output canvas
+    OutputNamer.swift       Date formatting and collision-free naming
     CompositionBuilder.swift Composition + video composition assembly
-    ExportService.swift     Export, progress, cancellation, atomic move
-  Views/                    ClipListView, ClipRow, ResolutionPicker, ExportPanel
-Tests/QuiltTests/           ResolutionPlanner, inspector, and export integration tests
+    ExportService.swift     Read/encode pipeline, progress, cancellation, finalize
+    JobQueue.swift          FIFO queue, single worker, cancellation, quit handling
+  Views/
+    DropZone / QueueList / JobRow / ResolutionPicker
+Tests/QuiltTests/
 scripts/bundle.sh
 ```
 
 ### 8.3 Pipeline
 
-1. **Inspect** each file with `AVURLAsset` async loading: tracks, duration, natural size, preferred transform, nominal frame rate, audio tracks, format descriptions. Derive display size and HDR status. Produce a `Clip` value with metadata.
-2. **Plan** candidates with the pure, synchronous `ResolutionPlanner`.
-3. **Build** an `AVMutableComposition`:
-   - One video composition track; insert each clip's first video track segment sequentially. Keep each source's preferred transform as a per-clip instruction.
-   - One audio composition track; insert each clip's first audio track segment limited to its video duration, leaving empty ranges where audio is absent.
-   - Build an `AVMutableVideoComposition` with `renderSize` equal to the selected resolution, `frameDuration = 1 / outputFPS`, and one instruction per clip whose transform and layer instructions fit the upright source inside the canvas with black background.
-4. **Export** with `AVAssetExportSession` (preset `highestQuality`, file type `.mp4`, `shouldOptimizeForNetworkUse = true`) to the hidden temporary file, reporting progress and supporting cancellation. If this cannot guarantee the output requirements (exact dimensions, H.264, frame rate), replace the export step with an `AVAssetWriter` pipeline without changing this specification's external behavior.
-5. **Finalize**: atomically replace the destination on success; delete the temporary file on failure or cancellation.
+1. **Enqueue:** the drop handler collects file URLs, deduplicates within the drop, captures the resolution setting, creates a Waiting job, and appends it to the main-actor queue.
+2. **Inspect (at the head of the queue):**
+   - Probe each URL with `AVURLAsset` async loading: tracks, duration, natural size, preferred transform, nominal frame rate, audio tracks, format descriptions (HDR detection).
+   - Build clips with effective timestamps and reasons for skipped files.
+   - Fail early if fewer than two valid clips.
+3. **Plan:** sort clips chronologically; compute display sizes, max canvas, output canvas, and output frame rate with pure functions.
+4. **Build:** create an `AVMutableComposition` with one video track (clips inserted sequentially) and one audio track (audio segments clipped/padded to video durations, empty ranges for silent clips). Build an `AVMutableVideoComposition` with `renderSize` equal to the output canvas, `frameDuration = 1 / outputFPS`, and per-clip fit-and-center transforms over black.
+5. **Encode:** read normalized frames/audio from the composition and write the output with `AVAssetWriter`:
+   - Video input: HEVC Main 8-bit, target bitrate per § 5.4, pixel buffer attributes matching the output canvas.
+   - Audio input: AAC-LC 48 kHz stereo 128 kbps, silence supplied for gaps.
+   - Progress is derived from output presentation time over total duration.
+   - Cancellation stops the reader/writer, deletes the temporary file, and returns promptly.
+   - Using `AVAssetExportSession` is acceptable only if manual verification shows it meets every output requirement; otherwise `AVAssetWriter` is required.
+6. **Finalize:** confirm the writer finished successfully, pick a free final name (regenerate the identifier on collision), atomically move the temporary file into place, and report output size/duration. On any failure or cancellation, delete the temporary file.
 
-Composition and export work runs off the main actor. UI state is owned by a `@MainActor` observable model; export progress updates are delivered to the main actor.
+All inspection, composition, and encoding work runs off the main actor. UI state is owned by a `@MainActor` observable model. A single worker consumes jobs FIFO; canceling the active job cancels its worker task and waits for cleanup before starting the next job.
 
 ### 8.4 Architecture rules
 
-- `ResolutionPlanner` and display-size computation are pure functions over plain values, independent of AVFoundation types, and are covered by unit tests.
-- File inspection and export are the only AVFoundation-heavy services; views do not call AVFoundation directly.
-- Multiple clips are never merged by reading whole files into memory; the pipeline streams via AVFoundation.
+- `Chronology`, `ResolutionPlanner`, and `OutputNamer` (date formatting aside) are pure functions over plain values, independent of AVFoundation types, and are covered by unit tests.
+- Views never call AVFoundation directly; they observe the queue model.
+- Clips are streamed, never loaded wholly into memory.
+- Temporary files are named `.quilt-<uuid>.partial.mp4` in the output directory and exist only during an active job.
 
 ## 9. Tests
 
 ### 9.1 Unit tests
 
-- Resolution candidates for all § 6 examples, duplicates, odd dimensions, rotation, single clip, tie-breaking.
-- Label mapping for known and unknown resolutions.
+- Chronological sort: embedded date, file creation fallback, modification fallback, missing date; filename/path tie-breakers; determinism.
+- Display size: rotation, odd dimensions, minimum even size.
+- Max canvas: area, width tie, chronological tie-break; portrait and ultrawide.
+- Resolution settings: all § 6.3 examples, no upscaling, even rounding, target caps.
+- Output naming: date format, 4-character base-36 suffix, collision regeneration, never overwrite.
+- Drop handling: dedupe within drop, folder/non-file filtering, resolution captured per job.
+- Queue: FIFO order, single active job, cancel waiting vs processing transitions, clear finished.
 
 ### 9.2 Integration tests
 
-- Generate synthetic clips with AVAssetWriter (solid colors, distinct durations, with and without audio, different resolutions and orientations).
-- Probe each synthetic clip and assert metadata.
-- Export a two- and three-clip stitch at max canvas and at a lower candidate; reopen the output and assert: dimensions, duration within one frame, video and audio tracks present, orientation, no audio for silent sources.
-- HDR fixture (or format-description unit test) is rejected.
+- Generate synthetic clips with AVAssetWriter (distinct solid colors, durations, resolutions, orientations, with/without audio, embedded creation dates).
+- Inspect and sort a mixed bundle; assert order and skip reasons.
+- Export a multi-clip job at Max, 1080p, 720p, and 480p; reopen the output and assert HEVC codec, dimensions, duration within one frame, frame rate, audio format, presence of silence, and no rotation metadata.
+- Verify output location and filename pattern; verify existing file is never overwritten and a collision produces a different suffix.
+- Verify cancellation and failure delete the partial file and leave no final output.
+- HDR fixture (or format-description unit test) is skipped with the expected reason.
 
 ### 9.3 Manual acceptance checklist
 
-- Adding via picker and drag and drop, reordering, removing, clearing.
-- Resolution list updates correctly as clips change; selection fallback works.
-- Export progress, cancel with cleanup, failure cleanup, replace-existing flow.
-- Completion actions Reveal in Finder and Play work.
-- Output plays in QuickTime, has correct order, orientation, bars, audio sync, and resolution.
-- App remains responsive during a long export (e.g. five 4K clips).
+- Drop one bundle; verify automatic chronological stitch and output next to the earliest clip.
+- Make multiple drops, including while an export runs; verify FIFO processing and UI responsiveness.
+- Change the resolution picker between drops; verify each job uses the setting captured at its drop.
+- Cancel a waiting job and a processing job; verify confirmations, cleanup, and the next job starting automatically.
+- Quit with unfinished jobs; verify the prompt and cleanup.
+- Play outputs in QuickTime and Safari; verify order, orientation, black bars, audio sync, and approximate expected file size.
+- Drop invalid files, HDR clips, folders, and duplicates; verify reported reasons and behavior.
+- Drop inputs from multiple folders; verify output location is the earliest clip's folder.
 
 ## 10. Acceptance criteria
 
 v1 is accepted when:
 
-1. A user can add two or more videos, reorder them, pick a resolution from source-derived candidates, and export an MP4.
-2. The selected resolution is used exactly, and no candidate exceeds the max canvas.
-3. Output plays start to finish in QuickTime with clips in order, hard cuts, correct upright orientation, fitted video with black bars where needed, and continuous audio matching each clip's video.
-4. All error, cancellation, and cleanup behaviors in § 4.4 and § 7 hold.
-5. `swift test` passes, and `./scripts/bundle.sh` produces a launchable app on a machine with Command Line Tools only.
+1. Dropping any bundle of two or more valid videos automatically stitches all of them, in chronological order, into one HEVC/AAC MP4.
+2. Each drop becomes one queued job; jobs process FIFO with only one active export; drops during processing are queued.
+3. Resolution options are Max (default), 1080p, 720p, and 480p; output uses the computed canvas exactly and never upscales.
+4. Output is saved beside the earliest clip, named `YYYY-MM-DD-xxxx.mp4`, never overwriting and never leaving partial files.
+5. Cancellation works for waiting and processing jobs with confirmation, deletes partial output, and advances the queue.
+6. Output plays start to finish with clips in order, upright frames, fitted video with black bars, correct duration, and continuous synced audio.
+7. `swift test` passes and `./scripts/bundle.sh` produces a launchable app on a machine with Command Line Tools only.
 
 ## 11. Milestones
 
-1. Package scaffold, resolution planner, display-size math, unit tests.
-2. Media inspection and synthetic-clip test fixtures.
-3. Composition builder and export service with integration tests.
-4. SwiftUI clip list, resolution picker, export flow, completion/error states.
-5. App bundling script, manual acceptance pass, polish.
+1. Package scaffold; pure units: chronology, resolution planner, output namer, with tests.
+2. Media inspection, validation, skip reasons, synthetic clip fixtures.
+3. Composition builder and HEVC/AAC export pipeline with integration tests.
+4. Queue model and cancellation/quit handling with tests.
+5. SwiftUI drop zone, picker, queue rows, progress, actions, confirmations.
+6. Bundling script, manual acceptance pass, polish.
