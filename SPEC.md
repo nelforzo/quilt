@@ -1,11 +1,11 @@
 # Quilt — Specification
 
-Version: 0.2 (proposed)
-Status: Awaiting approval before implementation
+Version: 0.3
+Status: Implemented
 
 ## 1. Purpose
 
-Quilt is a quick, native macOS utility that joins a dropped bundle of videos into a single longer video. The files in one drop are sorted chronologically and stitched automatically. Each drop creates one job; jobs run one at a time in a FIFO queue. The user can pick the maximum resolution or a lower target (1080p, 720p, 480p). Output goes next to the source videos with a short, date-based, unique filename.
+Quilt is a quick, native macOS utility that joins one or more dropped videos into a single output video. Multiple files in one drop are sorted chronologically and stitched automatically; a single dropped file is re-encoded on its own (for example, downscaled to 1080p, 720p, or 480p to make it smaller). Each drop creates one job; jobs run one at a time in a FIFO queue. The user can pick the maximum resolution or a lower target (1080p, 720p, 480p). Output goes next to the source video with a short, date-based, unique filename.
 
 The design favors a fast workflow (drop and forget), good output quality at small file sizes (HEVC), and simple, predictable behavior.
 
@@ -14,7 +14,7 @@ The design favors a fast workflow (drop and forget), good output quality at smal
 ### 2.1 In scope (v1)
 
 - Drag and drop of video files onto the window; every drop is one job.
-- All valid videos in a drop are stitched into one output video, in chronological order.
+- All valid videos in a drop are joined into one output video, in chronological order; a single valid video is re-encoded (for example, downscaled to reduce file size).
 - Output resolution setting: **Max** (default), **1080p**, **720p**, **480p**; never upscales above the largest source.
 - Queue of jobs with one active export; new drops are queued behind existing work.
 - Cancel queued or currently processing jobs, with confirmation.
@@ -50,7 +50,7 @@ The design favors a fast workflow (drop and forget), good output quality at smal
 
 - Single window titled **Quilt**, minimum content size 560 × 420 pt.
 - Top bar: **Resolution** picker and a short drop hint. The picker is always enabled; changing it affects jobs created by later drops only.
-- Main area: the job queue. When empty, it shows a large drop target: "Drop videos here" with subtext "Each drop becomes one video, stitched in chronological order."
+- Main area: the job queue. When empty, it shows a large drop target: "Drop videos here" with subtext "Drop one or more videos. Each drop becomes one video, sorted oldest first and stitched together."
 - Dropping files anywhere on the window is accepted, including while another job is processing.
 - Closing the window quits the app (utility behavior).
 
@@ -60,7 +60,7 @@ The design favors a fast workflow (drop and forget), good output quality at smal
 - If no regular files remain after filtering, the drop creates no job.
 - Duplicate file URLs within the same drop are included once (first occurrence kept).
 - A drop immediately appends one job in **Waiting** state, at the end of the queue. Nothing blocks the drop.
-- A job needs at least two clips; this is validated when the job starts (§ 5.1). A drop with fewer than two valid clips ends as **Failed** with a clear reason and creates no output.
+- A job needs at least one clip; this is validated when the job starts (§ 5.1). A drop with no valid clips ends as **Failed** with a clear reason and creates no output. A single valid clip is re-encoded using the selected resolution setting.
 - Files are never modified, moved, or deleted. Only the new output file is written.
 - The resolution setting at the moment of the drop is stored in the job and does not change afterwards.
 
@@ -116,7 +116,7 @@ The design favors a fast workflow (drop and forget), good output quality at smal
 - The first video track is used; other video tracks are ignored.
 - If a readable audio track exists, the first one is used; otherwise the clip contributes silence.
 - Invalid files in a drop (unreadable, unsupported codec/container, no video track, zero duration, HDR, folder) are skipped and listed by filename and reason in the job summary. They do not fail the job by themselves.
-- If fewer than two valid clips remain, the job fails with "At least 2 valid videos are required" and the skip details. No output is created.
+- If no valid clips remain, the job fails with "No valid videos were found" and the skip details. No output is created. One valid clip is sufficient to create a job output.
 - Validation and inspection happen when the job reaches the front of the queue, not at drop time.
 
 ### 5.2 Chronological ordering
@@ -215,12 +215,12 @@ The picker offers only Max, 1080p, 720p, and 480p. No arbitrary or source-derive
 
 | Condition | Behavior |
 |---|---|
-| Drop contains fewer than two valid clips | Job fails with reason and skip details; no output |
-| Drop contains some invalid files and at least two valid clips | Invalid files skipped and reported; job completes with the valid clips |
+| Drop contains no valid clips | Job fails with "No valid videos were found" and skip details; no output |
+| Drop contains some invalid files and at least one valid clip | Invalid files skipped and reported; job completes with the valid clips (re-encoding a single clip when only one is valid) |
 | Duplicate URL within one drop | Included once |
 | Folder, alias to a folder, or non-file item dropped | Ignored |
 | HDR source | Skipped with "HDR video is not supported" |
-| Source file moved or deleted before its job starts | Treated as invalid; skip; job fails if fewer than two valid clips remain |
+| Source file moved or deleted before its job starts | Treated as invalid; skip; job fails if no valid clips remain |
 | Source file becomes unreadable during export | Export fails; partial file deleted; job marked Failed |
 | Encoder failure or unsupported configuration | Export fails; partial file deleted; job marked Failed |
 | Insufficient disk space | Export fails; partial file deleted; job marked Failed |
@@ -281,7 +281,7 @@ scripts/bundle.sh
 2. **Inspect (at the head of the queue):**
    - Probe each URL with `AVURLAsset` async loading: tracks, duration, natural size, preferred transform, nominal frame rate, audio tracks, format descriptions (HDR detection).
    - Build clips with effective timestamps and reasons for skipped files.
-   - Fail early if fewer than two valid clips.
+   - Fail early if no valid clips remain.
 3. **Plan:** sort clips chronologically; compute display sizes, max canvas, output canvas, and output frame rate with pure functions.
 4. **Geometry:** for each clip, compute the upright-and-fit transform from its natural size, preferred transform, and the output canvas. Convert the transform from AVFoundation's top-left coordinates to CoreImage's bottom-left coordinates. AV video composition is not used because its built-in compositor preserves source frame timing, which produces wrong duration and cadence for mixed frame-rate clips.
 5. **Encode:** write the output with `AVAssetWriter`:
@@ -320,6 +320,7 @@ All inspection, composition, and encoding work runs off the main actor. UI state
 - Generate synthetic clips with AVAssetWriter (distinct solid colors, durations, resolutions, orientations, with/without audio, embedded creation dates).
 - Inspect and sort a mixed bundle; assert order and skip reasons.
 - Export a multi-clip job at Max, 1080p, 720p, and 480p; reopen the output and assert HEVC codec, dimensions, duration within one frame, frame rate, audio format, presence of silence, and no rotation metadata.
+- Export a single clip at a lower resolution (e.g. 1280×720 → 854×480) and assert the output is re-encoded with the expected dimensions, codecs, duration, audio, and frame content.
 - Export mixed-frame-rate clips (e.g. 30 fps + 24 fps) and assert video duration/cadence stay real-time; export asymmetric rotated content and compare sampled colors against AVFoundation's preferred-transform display image.
 - Verify output location and filename pattern; verify existing file is never overwritten and a collision produces a different suffix.
 - Verify cancellation and failure delete the partial file and leave no final output.
@@ -328,6 +329,7 @@ All inspection, composition, and encoding work runs off the main actor. UI state
 ### 9.3 Manual acceptance checklist
 
 - Drop one bundle; verify automatic chronological stitch and output next to the earliest clip.
+- Drop a single video at a lower resolution setting; verify it is re-encoded smaller next to the source.
 - Make multiple drops, including while an export runs; verify FIFO processing and UI responsiveness.
 - Change the resolution picker between drops; verify each job uses the setting captured at its drop.
 - Cancel a waiting job and a processing job; verify confirmations, cleanup, and the next job starting automatically.
@@ -340,7 +342,7 @@ All inspection, composition, and encoding work runs off the main actor. UI state
 
 v1 is accepted when:
 
-1. Dropping any bundle of two or more valid videos automatically stitches all of them, in chronological order, into one HEVC/AAC MP4.
+1. Dropping one or more valid videos automatically produces one HEVC/AAC MP4: multiple videos are stitched in chronological order, and a single video is re-encoded using the selected resolution setting.
 2. Each drop becomes one queued job; jobs process FIFO with only one active export; drops during processing are queued.
 3. Resolution options are Max (default), 1080p, 720p, and 480p; output uses the computed canvas exactly and never upscales.
 4. Output is saved beside the earliest clip, named `YYYY-MM-DD-xxxx.mp4`, never overwriting and never leaving partial files.

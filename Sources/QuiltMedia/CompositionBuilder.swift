@@ -12,15 +12,15 @@ public enum CompositionBuilder {
     /// Sorts clips chronologically and resolves resolution, frame rate,
     /// bitrate, duration, and output location.
     public static func makePlan(for clips: [Clip], setting: ResolutionSetting) throws -> StitchPlan {
-        guard clips.count >= 2 else {
-            throw StitchError.insufficientClips
+        guard !clips.isEmpty else {
+            throw StitchError.noValidClips
         }
 
         let sorted = Chronology.sorted(clips, url: \.url, dates: \.dates)
         guard let earliest = sorted.first,
               let maxCanvas = ResolutionPlanner.maxCanvas(forDisplaySizes: sorted.map(\.displaySize))
         else {
-            throw StitchError.insufficientClips
+            throw StitchError.noValidClips
         }
 
         let outputCanvas = ResolutionPlanner.outputCanvas(maxCanvas: maxCanvas, setting: setting)

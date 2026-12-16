@@ -71,7 +71,7 @@ struct ContentView: View {
         HStack(spacing: 12) {
             ResolutionPicker(selection: resolutionBinding)
 
-            Text("Drop videos anywhere — each drop becomes one video.")
+            Text("Drop one or more videos anywhere — each drop becomes one video.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)

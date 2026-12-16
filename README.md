@@ -1,6 +1,6 @@
 # Quilt
 
-A quick native macOS utility: drop a bundle of videos, get one stitched video in chronological order. Multiple drops queue up; one export runs at a time.
+A quick native macOS utility: drop one or more videos and get one output video. Multiple clips are stitched in chronological order; a single clip is re-encoded (for example, downscaled to reduce size). Multiple drops queue up; one export runs at a time.
 
 - **Specs:** [SPEC.md](SPEC.md)
 - **Status:** v1 complete — core pipeline, queue, SwiftUI interface, and app bundle script.

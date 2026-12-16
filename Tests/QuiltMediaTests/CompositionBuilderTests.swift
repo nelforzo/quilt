@@ -91,21 +91,30 @@ import Testing
         #expect(plan.frameRate == 30)
     }
 
-    @Test func planRequiresAtLeastTwoClips() {
+    @Test func planSupportsSingleClipReencodeAndRejectsEmptyInput() throws {
         let single = clip(
             path: "/tmp/quilt-tests/a/a.mov",
             date: utcDate(day: 1),
             duration: 1,
-            size: PixelSize(width: 640, height: 360),
+            size: PixelSize(width: 1280, height: 720),
             fps: 30
         )
 
-        #expect(throws: StitchError.insufficientClips) {
+        #expect(throws: StitchError.noValidClips) {
             try CompositionBuilder.makePlan(for: [], setting: .max)
         }
-        #expect(throws: StitchError.insufficientClips) {
-            try CompositionBuilder.makePlan(for: [single], setting: .max)
-        }
+
+        let maxPlan = try CompositionBuilder.makePlan(for: [single], setting: .max)
+        #expect(maxPlan.clips.map(\.url) == [single.url])
+        #expect(maxPlan.outputCanvas == PixelSize(width: 1280, height: 720))
+        #expect(maxPlan.maxCanvas == PixelSize(width: 1280, height: 720))
+        #expect(maxPlan.totalDuration == 1)
+        #expect(maxPlan.frameRate == 30)
+        #expect(maxPlan.outputDirectory.path == "/tmp/quilt-tests/a")
+        #expect(maxPlan.filenameDate == utcDate(day: 1))
+
+        let downscaled = try CompositionBuilder.makePlan(for: [single], setting: .p480)
+        #expect(downscaled.outputCanvas == PixelSize(width: 854, height: 480))
     }
 
     @Test func targetVideoBitrateFollowsFormulaAndClamps() {

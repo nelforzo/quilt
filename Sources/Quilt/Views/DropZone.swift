@@ -12,7 +12,7 @@ struct DropZone: View {
             Text("Drop videos here")
                 .font(.title2.weight(.semibold))
 
-            Text("Each drop becomes one video, stitched in chronological order.")
+            Text("Drop one or more videos. Each drop becomes one video, sorted oldest first and stitched together.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

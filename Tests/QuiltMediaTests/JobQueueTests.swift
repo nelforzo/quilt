@@ -64,7 +64,7 @@ private actor RecordingExporter {
 }
 
 @MainActor
-@Suite struct JobQueueTests {
+@Suite(.serialized) struct JobQueueTests {
     private func jobURLs(_ tag: String, _ names: [String]) -> [URL] {
         names.map { name in
             URL(fileURLWithPath: "/tmp/quilt-queue-tests/\(tag)/\(name)")
@@ -175,10 +175,15 @@ private actor RecordingExporter {
         #expect(queue.enqueue(urls: [folder, folderLink]) == nil)
         #expect(queue.jobs.count == 1)
 
-        // Settings are captured per drop.
+        // Settings are captured per drop; a single valid file is a complete job.
         queue.resolutionSetting = .p480
         let secondID = try #require(queue.enqueue(urls: [c]))
         #expect(queue.jobs.first(where: { $0.id == secondID })?.resolutionSetting == .p480)
+
+        // A drop with only invalid files fails with no valid clips.
+        let invalidURL = root.appendingPathComponent("skip.mov")
+        try Data("invalid".utf8).write(to: invalidURL)
+        let invalidID = try #require(queue.enqueue(urls: [invalidURL]))
 
         await waitUntil { queue.unfinishedJobCount == 0 && queue.activeJobID == nil }
 
@@ -189,10 +194,16 @@ private actor RecordingExporter {
         #expect(firstCompletion != nil)
 
         let secondFinished = queue.jobs.first(where: { $0.id == secondID })
-        #expect(secondFinished?.failureMessage == "At least 2 valid videos are required")
+        #expect(completion(of: secondFinished) != nil)
+        #expect(secondFinished?.failureMessage == nil)
+
+        let invalidFinished = queue.jobs.first(where: { $0.id == invalidID })
+        #expect(invalidFinished?.failureMessage == "No valid videos were found")
+        #expect(invalidFinished?.skippedFiles.count == 1)
+
         let startOrder = await exporter.startOrder
-        #expect(startOrder.count == 1)
-        #expect(startOrder[0].hasPrefix("quilt-queue-drop-"))
+        #expect(startOrder.count == 2)
+        #expect(startOrder.allSatisfy { $0.hasPrefix("quilt-queue-drop-") })
     }
 
     // MARK: - FIFO worker
@@ -268,7 +279,7 @@ private actor RecordingExporter {
         #expect(bad.skippedFiles.count == 2)
         #expect(bad.skippedFiles.allSatisfy { $0.reason == .hdrUnsupported })
         #expect(bad.skippedSummary == "2 files skipped — HDR video is not supported")
-        #expect(bad.failureMessage == "At least 2 valid videos are required")
+        #expect(bad.failureMessage == "No valid videos were found")
         #expect(completion(of: bad) == nil)
 
         let failedExport = try #require(queue.jobs.first(where: { $0.id == exportFailID }))

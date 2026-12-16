@@ -39,7 +39,7 @@ public struct StitchPlan: Sendable, Equatable {
 }
 
 public enum StitchError: Error, Equatable, Sendable, LocalizedError {
-    case insufficientClips
+    case noValidClips
     case sourceUnavailable(String)
     case sourceUnreadable(String)
     case destinationNotWritable(String)
@@ -48,8 +48,8 @@ public enum StitchError: Error, Equatable, Sendable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .insufficientClips:
-            "At least 2 valid videos are required"
+        case .noValidClips:
+            "No valid videos were found"
         case .sourceUnavailable(let name):
             "Source video is no longer available: \(name)"
         case .sourceUnreadable(let name):

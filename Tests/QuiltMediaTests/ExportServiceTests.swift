@@ -66,7 +66,7 @@ private struct OutputMediaInfo {
     let audioDuration: Double?
 }
 
-@Suite struct ExportServiceTests {
+@Suite(.serialized) struct ExportServiceTests {
     private func withTemporaryDirectory(_ body: (URL) async throws -> Void) async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("quilt-export-tests-\(UUID().uuidString)", isDirectory: true)
@@ -567,6 +567,48 @@ private struct OutputMediaInfo {
             #expect(try partialFiles(in: directory).isEmpty)
             let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
             #expect(!names.contains { $0.hasSuffix(".mp4") })
+        }
+    }
+
+    @Test func singleClipCanBeReencodedAtLowerResolution() async throws {
+        try await withTemporaryDirectory { directory in
+            var options = SyntheticClipOptions()
+            options.width = 1280
+            options.height = 720
+            options.duration = 0.4
+            options.frameRate = 30
+            options.includeAudio = true
+            options.audioChannels = 1
+            options.audioToneFrequency = 440
+            options.color = (220, 40, 30)
+            options.creationDate = "2025-07-01T12:00:00Z"
+            let clip = try await writeAndInspect(
+                url: directory.appendingPathComponent("single.mov"),
+                options: options
+            )
+
+            let plan = try CompositionBuilder.makePlan(for: [clip], setting: .p480)
+            #expect(plan.clips.count == 1)
+            #expect(plan.outputCanvas == PixelSize(width: 854, height: 480))
+
+            let recorder = ProgressRecorder()
+            let result = try await ExportService.export(plan: plan) { value in
+                recorder.append(value)
+            }
+
+            let info = try await mediaInfo(for: result.outputURL)
+            expectHEVCAndAAC(info)
+            #expect(info.videoSize == CGSize(width: 854, height: 480))
+            #expect(info.videoTransform.isIdentity)
+            #expect(abs(info.videoFrameRate - 30) < 0.5)
+            #expect(abs(info.videoDuration - plan.totalDuration) <= 1.0 / plan.frameRate + 0.001)
+            #expect(abs((info.audioDuration ?? 0) - plan.totalDuration) <= 1.0 / plan.frameRate + 0.001)
+            #expect(recorder.values.last == 1.0)
+            #expect(result.outputURL.deletingLastPathComponent().path == directory.path)
+
+            let frame = try await sampleFrame(url: result.outputURL, at: 0.2)
+            #expect(isRed(frame.center))
+            #expect(try partialFiles(in: directory).isEmpty)
         }
     }
 

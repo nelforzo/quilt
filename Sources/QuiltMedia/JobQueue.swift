@@ -214,9 +214,9 @@ public final class JobQueue {
             guard let updatedIndex = jobs.firstIndex(where: { $0.id == jobID }) else { return }
             jobs[updatedIndex].skippedFiles = skipped
 
-            guard clips.count >= 2 else {
+            guard !clips.isEmpty else {
                 jobs[updatedIndex].phase = .failed(
-                    JobFailure(message: StitchError.insufficientClips.errorDescription ?? "At least 2 valid videos are required")
+                    JobFailure(message: StitchError.noValidClips.errorDescription ?? "No valid videos were found")
                 )
                 clearPendingCancel(for: jobID)
                 finishActiveJob()
