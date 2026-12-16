@@ -257,12 +257,16 @@ Sources/
     Chronology.swift        Timestamp selection and deterministic sort
     ResolutionPlanner.swift Max canvas, display sizes, output canvas
     OutputNamer.swift       Date formatting and collision-free naming
+  QuiltMedia/               Library; AVFoundation media services
+    Clip.swift              Clip metadata, skip reasons, inspection result
+    MediaInspector.swift    Probe, validation, HDR detection, skip reasons
   Quilt/                    App executable
     QuiltApp.swift          App entry point, window, commands
-    Models/                 Clip, Job, queue state
-    Services/               MediaInspector, CompositionBuilder, ExportService, JobQueue
+    Models/                 Job, queue state
+    Services/               CompositionBuilder, ExportService, JobQueue
     Views/                  DropZone, QueueList, JobRow, ResolutionPicker
 Tests/QuiltCoreTests/       Swift Testing suites for the pure units
+Tests/QuiltMediaTests/      Synthetic clip fixtures and inspector tests
 scripts/bundle.sh
 ```
 
@@ -288,6 +292,7 @@ All inspection, composition, and encoding work runs off the main actor. UI state
 ### 8.4 Architecture rules
 
 - `Chronology`, `ResolutionPlanner`, and `OutputNamer` (date formatting aside) are pure functions over plain values, independent of AVFoundation types, and are covered by unit tests.
+- `QuiltMedia` owns all AVFoundation inspection and encoding services; `QuiltCore` stays free of AVFoundation.
 - Views never call AVFoundation directly; they observe the queue model.
 - Clips are streamed, never loaded wholly into memory.
 - Temporary files are named `.quilt-<uuid>.partial.mp4` in the output directory and exist only during an active job.

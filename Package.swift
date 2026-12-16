@@ -15,14 +15,21 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .library(name: "QuiltCore", targets: ["QuiltCore"]),
+        .library(name: "QuiltMedia", targets: ["QuiltMedia"]),
         .executable(name: "Quilt", targets: ["Quilt"]),
     ],
     targets: [
         .target(name: "QuiltCore"),
-        .executableTarget(name: "Quilt", dependencies: ["QuiltCore"]),
+        .target(name: "QuiltMedia", dependencies: ["QuiltCore"]),
+        .executableTarget(name: "Quilt", dependencies: ["QuiltCore", "QuiltMedia"]),
         .testTarget(
             name: "QuiltCoreTests",
             dependencies: ["QuiltCore"],
+            swiftSettings: testSwiftSettings
+        ),
+        .testTarget(
+            name: "QuiltMediaTests",
+            dependencies: ["QuiltCore", "QuiltMedia"],
             swiftSettings: testSwiftSettings
         ),
     ]
