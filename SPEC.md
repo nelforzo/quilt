@@ -269,7 +269,7 @@ Sources/
   Quilt/                    App executable
     QuiltApp.swift          App entry point, AppDelegate quit handling, window scene
     ContentView.swift       Top bar, queue list, drop destination, confirmation alert
-    Views/                  DropZone, ResolutionPicker, JobRow, Formatting
+    Views/                  DropZone, DropHighlight, ResolutionPicker, JobRow, Formatting
 Tests/QuiltCoreTests/       Swift Testing suites for the pure units
 Tests/QuiltMediaTests/      Fixtures plus inspector, composition, export, and queue tests
 scripts/bundle.sh
@@ -283,13 +283,13 @@ scripts/bundle.sh
    - Build clips with effective timestamps and reasons for skipped files.
    - Fail early if fewer than two valid clips.
 3. **Plan:** sort clips chronologically; compute display sizes, max canvas, output canvas, and output frame rate with pure functions.
-4. **Build:** create an `AVMutableComposition` with one video track (clips inserted sequentially) and an `AVMutableVideoComposition` with `renderSize` equal to the output canvas, `frameDuration = 1 / outputFPS`, and one instruction per clip whose transform uprights and fits the source over black. Audio is not placed in the composition; it is read directly from each source clip during encoding so silence can be generated exactly.
+4. **Geometry:** for each clip, compute the upright-and-fit transform from its natural size, preferred transform, and the output canvas. Convert the transform from AVFoundation's top-left coordinates to CoreImage's bottom-left coordinates. AV video composition is not used because its built-in compositor preserves source frame timing, which produces wrong duration and cadence for mixed frame-rate clips.
 5. **Encode:** write the output with `AVAssetWriter`:
-   - Video is read through `AVAssetReaderVideoCompositionOutput` and retimed onto an exact contiguous frame cadence starting at zero; this avoids jitter when clip boundaries fall between output frames.
+   - Each clip's first video track is read sequentially with `AVAssetReaderTrackOutput` as BGRA frames. Output frames are generated on the exact output cadence from zero, selecting the latest source frame at or before each frame's source time (holding/duplicating frames as needed for lower-rate sources). Each frame is transformed, fitted over a black canvas, and rendered with CoreImage into the output pixel buffer. This keeps mixed-frame-rate clips at real-time duration and the total duration within one output frame.
    - Video input: HEVC Main 8-bit, target bitrate per § 5.4, pixel buffers matching the output canvas, Rec.709 color properties.
    - Audio is read per clip with `AVAssetReaderTrackOutput` as 48 kHz stereo LPCM; leading/trailing gaps and silent clips are filled with generated silence, and audio is trimmed/padded to clip duration before AAC-LC encoding at 128 kbps.
    - Progress advances with the encoded video timeline and reaches 100% after audio and finalization.
-   - Cancellation is checked while reading frames/audio and while waiting for writer readiness; it stops the reader/writer and deletes temporary artifacts promptly.
+   - Cancellation is checked while reading/rendering frames and audio and while waiting for writer readiness; it stops the reader/writer and deletes temporary artifacts promptly.
 6. **Finalize:** confirm the writer finished successfully, pick a free final name (regenerate the identifier on collision), atomically move the temporary file into place without overwriting, remove any AVAssetWriter network-optimization sidecar files, and report output size/duration. On any failure or cancellation, delete the temporary file and sidecars.
 
 All inspection, composition, and encoding work runs off the main actor. UI state is owned by a `@MainActor` observable model. A single worker consumes jobs FIFO; canceling the active job cancels its worker task and waits for cleanup before starting the next job.
@@ -319,6 +319,7 @@ All inspection, composition, and encoding work runs off the main actor. UI state
 - Generate synthetic clips with AVAssetWriter (distinct solid colors, durations, resolutions, orientations, with/without audio, embedded creation dates).
 - Inspect and sort a mixed bundle; assert order and skip reasons.
 - Export a multi-clip job at Max, 1080p, 720p, and 480p; reopen the output and assert HEVC codec, dimensions, duration within one frame, frame rate, audio format, presence of silence, and no rotation metadata.
+- Export mixed-frame-rate clips (e.g. 30 fps + 24 fps) and assert video duration/cadence stay real-time; export asymmetric rotated content and compare sampled colors against AVFoundation's preferred-transform display image.
 - Verify output location and filename pattern; verify existing file is never overwritten and a collision produces a different suffix.
 - Verify cancellation and failure delete the partial file and leave no final output.
 - HDR fixture (or format-description unit test) is skipped with the expected reason.

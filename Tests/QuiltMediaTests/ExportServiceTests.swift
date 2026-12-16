@@ -55,6 +55,7 @@ private struct FrameSample {
 
 private struct OutputMediaInfo {
     let duration: Double
+    let videoDuration: Double
     let videoSize: CGSize
     let videoTransform: CGAffineTransform
     let videoFrameRate: Double
@@ -93,6 +94,7 @@ private struct OutputMediaInfo {
             throw TestFailure.failed("Output has no video track")
         }
 
+        let videoDuration = try await videoTrack.load(.timeRange).duration.seconds
         let videoSize = try await videoTrack.load(.naturalSize)
         let transform = try await videoTrack.load(.preferredTransform)
         let frameRate = Double(try await videoTrack.load(.nominalFrameRate))
@@ -117,6 +119,7 @@ private struct OutputMediaInfo {
 
         return OutputMediaInfo(
             duration: duration,
+            videoDuration: videoDuration,
             videoSize: videoSize,
             videoTransform: transform,
             videoFrameRate: frameRate,
@@ -266,6 +269,22 @@ private struct OutputMediaInfo {
         #expect(info.audioCodec == UInt32(kAudioFormatMPEG4AAC))
         #expect(info.audioSampleRate == 48_000)
         #expect(info.audioChannels == 2)
+    }
+
+    private func nearestPaletteColor(_ color: RGBColor) -> String {
+        let palette: [(String, RGBColor)] = [
+            ("red", RGBColor(r: 220, g: 40, b: 40)),
+            ("green", RGBColor(r: 40, g: 200, b: 60)),
+            ("blue", RGBColor(r: 40, g: 70, b: 220)),
+            ("yellow", RGBColor(r: 220, g: 200, b: 40)),
+        ]
+        func distance(_ other: RGBColor) -> Int {
+            let dr = color.r - other.r
+            let dg = color.g - other.g
+            let db = color.b - other.b
+            return dr * dr + dg * dg + db * db
+        }
+        return palette.min { distance($0.1) < distance($1.1) }!.0
     }
 
     // MARK: - Tests
@@ -548,6 +567,104 @@ private struct OutputMediaInfo {
             #expect(try partialFiles(in: directory).isEmpty)
             let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
             #expect(!names.contains { $0.hasSuffix(".mp4") })
+        }
+    }
+
+    @Test func mixedSourceFrameRatesKeepRealTimeDuration() async throws {
+        try await withTemporaryDirectory { directory in
+            var fastOptions = SyntheticClipOptions()
+            fastOptions.width = 640
+            fastOptions.height = 360
+            fastOptions.duration = 0.5
+            fastOptions.frameRate = 30
+            fastOptions.includeAudio = false
+            fastOptions.color = (220, 40, 30)
+            fastOptions.creationDate = "2025-06-01T12:00:00Z"
+            let fastClip = try await writeAndInspect(
+                url: directory.appendingPathComponent("fast.mov"),
+                options: fastOptions
+            )
+
+            var slowOptions = fastOptions
+            slowOptions.frameRate = 24
+            slowOptions.color = (30, 70, 220)
+            slowOptions.creationDate = "2025-06-02T12:00:00Z"
+            let slowClip = try await writeAndInspect(
+                url: directory.appendingPathComponent("slow.mov"),
+                options: slowOptions
+            )
+
+            let plan = try CompositionBuilder.makePlan(for: [fastClip, slowClip], setting: .max)
+            #expect(plan.frameRate == 30)
+            let result = try await ExportService.export(plan: plan)
+
+            let info = try await mediaInfo(for: result.outputURL)
+            #expect(info.videoCodec == UInt32(kCMVideoCodecType_HEVC))
+            #expect(info.videoSize == CGSize(width: 640, height: 360))
+            #expect(abs(info.videoFrameRate - 30) < 0.5)
+            #expect(abs(info.videoDuration - plan.totalDuration) <= 1.0 / plan.frameRate + 0.001)
+            #expect(abs(info.duration - plan.totalDuration) <= 1.0 / plan.frameRate + 0.001)
+
+            let firstFrame = try await sampleFrame(url: result.outputURL, at: 0.25)
+            #expect(isRed(firstFrame.center))
+            let secondFrame = try await sampleFrame(url: result.outputURL, at: 0.75)
+            #expect(isBlue(secondFrame.center))
+        }
+    }
+
+    @Test func rotatedClipOrientationMatchesSystemDisplayTransform() async throws {
+        try await withTemporaryDirectory { directory in
+            var rotatedOptions = SyntheticClipOptions()
+            rotatedOptions.width = 640
+            rotatedOptions.height = 360
+            rotatedOptions.duration = 0.5
+            rotatedOptions.frameRate = 30
+            rotatedOptions.includeAudio = false
+            rotatedOptions.rotationQuarterTurns = 1
+            rotatedOptions.creationDate = "2025-06-01T12:00:00Z"
+            rotatedOptions.quadrants = SyntheticQuadrants(
+                topLeft: SyntheticColor(r: 220, g: 40, b: 40),
+                topRight: SyntheticColor(r: 40, g: 200, b: 60),
+                bottomLeft: SyntheticColor(r: 40, g: 70, b: 220),
+                bottomRight: SyntheticColor(r: 220, g: 200, b: 40)
+            )
+            let rotatedURL = directory.appendingPathComponent("rotated.mov")
+            let rotatedClip = try await writeAndInspect(url: rotatedURL, options: rotatedOptions)
+            #expect(rotatedClip.displaySize == PixelSize(width: 360, height: 640))
+
+            var secondOptions = SyntheticClipOptions()
+            secondOptions.width = 360
+            secondOptions.height = 640
+            secondOptions.duration = 0.5
+            secondOptions.frameRate = 30
+            secondOptions.includeAudio = false
+            secondOptions.color = (20, 20, 20)
+            secondOptions.creationDate = "2025-06-02T12:00:00Z"
+            let secondClip = try await writeAndInspect(
+                url: directory.appendingPathComponent("second.mov"),
+                options: secondOptions
+            )
+
+            let plan = try CompositionBuilder.makePlan(for: [rotatedClip, secondClip], setting: .max)
+            #expect(plan.outputCanvas == PixelSize(width: 360, height: 640))
+            let result = try await ExportService.export(plan: plan)
+
+            let expected = try await sampleFrame(url: rotatedURL, at: 0.1)
+            let actual = try await sampleFrame(url: result.outputURL, at: 0.1)
+            #expect(expected.width == 360 && expected.height == 640)
+            #expect(actual.width == 360 && actual.height == 640)
+
+            let points: [(Int, Int)] = [
+                (90, 160),
+                (270, 160),
+                (90, 480),
+                (270, 480),
+            ]
+            for (x, y) in points {
+                let expectedColor = nearestPaletteColor(expected.color(x: x, y: y))
+                let actualColor = nearestPaletteColor(actual.color(x: x, y: y))
+                #expect(actualColor == expectedColor, "mismatch at \(x),\(y)")
+            }
         }
     }
 

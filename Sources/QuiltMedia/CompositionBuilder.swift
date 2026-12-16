@@ -1,6 +1,4 @@
-import AVFoundation
 import CoreGraphics
-import CoreMedia
 import Foundation
 import QuiltCore
 
@@ -61,95 +59,6 @@ public enum CompositionBuilder {
         return Int(clamped.rounded())
     }
 
-    /// Builds the video composition timeline. Each clip gets a layer
-    /// instruction that uprights and aspect-fits it over black.
-    static func build(_ plan: StitchPlan) async throws -> PreparedComposition {
-        let composition = AVMutableComposition()
-        guard let videoTrack = composition.addMutableTrack(
-            withMediaType: .video,
-            preferredTrackID: kCMPersistentTrackID_Invalid
-        ) else {
-            throw StitchError.encodingFailed("Could not create a video composition track")
-        }
-
-        let timescale: CMTimeScale = 60_000
-        var instructions: [AVMutableVideoCompositionInstruction] = []
-        var cursor = CMTime.zero
-
-        for clip in plan.clips {
-            let filename = clip.url.lastPathComponent
-            guard FileManager.default.fileExists(atPath: clip.url.path) else {
-                throw StitchError.sourceUnavailable(filename)
-            }
-
-            let asset = AVURLAsset(url: clip.url)
-            let tracks: [AVAssetTrack]
-            do {
-                tracks = try await asset.load(.tracks)
-            } catch {
-                throw StitchError.sourceUnreadable(filename)
-            }
-            guard let sourceVideo = tracks.first(where: { $0.mediaType == .video }) else {
-                throw StitchError.sourceUnreadable(filename)
-            }
-
-            let start = CMTime(seconds: clip.videoStartTime, preferredTimescale: timescale)
-            let duration = CMTime(seconds: clip.duration, preferredTimescale: timescale)
-            guard duration.isNumeric, CMTimeCompare(duration, .zero) > 0 else {
-                throw StitchError.sourceUnreadable(filename)
-            }
-            let range = CMTimeRange(start: start, duration: duration)
-
-            do {
-                try videoTrack.insertTimeRange(range, of: sourceVideo, at: cursor)
-            } catch {
-                throw StitchError.sourceUnreadable(filename)
-            }
-
-            let naturalSize: CGSize
-            let preferredTransform: CGAffineTransform
-            do {
-                naturalSize = try await sourceVideo.load(.naturalSize)
-                preferredTransform = try await sourceVideo.load(.preferredTransform)
-            } catch {
-                throw StitchError.sourceUnreadable(filename)
-            }
-            let transform = try fitTransform(
-                naturalSize: naturalSize,
-                preferredTransform: preferredTransform,
-                canvas: plan.outputCanvas,
-                filename: filename
-            )
-
-            let instruction = AVMutableVideoCompositionInstruction()
-            instruction.timeRange = CMTimeRange(start: cursor, duration: duration)
-            let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: videoTrack)
-            layerInstruction.setTransform(transform, at: cursor)
-            instruction.layerInstructions = [layerInstruction]
-            instructions.append(instruction)
-
-            cursor = cursor + duration
-        }
-
-        let videoComposition = AVMutableVideoComposition()
-        videoComposition.renderSize = CGSize(
-            width: plan.outputCanvas.width,
-            height: plan.outputCanvas.height
-        )
-        videoComposition.frameDuration = CMTime(
-            seconds: 1.0 / plan.frameRate,
-            preferredTimescale: timescale
-        )
-        videoComposition.instructions = instructions
-
-        return PreparedComposition(
-            composition: composition,
-            videoComposition: videoComposition,
-            videoTrack: videoTrack,
-            plan: plan
-        )
-    }
-
     // MARK: - Geometry
 
     /// Transform that uprights a clip and aspect-fits it, centered, in the
@@ -206,11 +115,4 @@ public enum CompositionBuilder {
             throw StitchError.sourceUnreadable(filename)
         }
     }
-}
-
-struct PreparedComposition {
-    let composition: AVMutableComposition
-    let videoComposition: AVMutableVideoComposition
-    let videoTrack: AVMutableCompositionTrack
-    let plan: StitchPlan
 }

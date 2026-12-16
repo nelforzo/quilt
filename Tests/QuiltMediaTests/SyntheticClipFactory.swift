@@ -4,6 +4,19 @@ import CoreMedia
 import CoreVideo
 import Foundation
 
+struct SyntheticColor {
+    let r: UInt8
+    let g: UInt8
+    let b: UInt8
+}
+
+struct SyntheticQuadrants {
+    let topLeft: SyntheticColor
+    let topRight: SyntheticColor
+    let bottomLeft: SyntheticColor
+    let bottomRight: SyntheticColor
+}
+
 struct SyntheticClipOptions {
     var width = 640
     var height = 360
@@ -17,6 +30,7 @@ struct SyntheticClipOptions {
     var creationDate: String?
     var audioToneFrequency: Double = 0
     var color: (r: UInt8, g: UInt8, b: UInt8) = (64, 128, 200)
+    var quadrants: SyntheticQuadrants?
 }
 
 enum SyntheticFixtureError: Error, LocalizedError {
@@ -126,7 +140,7 @@ enum SyntheticClipFactory {
                 guard status == kCVReturnSuccess, let pixelBuffer else {
                     throw SyntheticFixtureError.pixelBufferUnavailable
                 }
-                fill(pixelBuffer, color: options.color)
+                fill(pixelBuffer, color: options.color, quadrants: options.quadrants)
                 let presentationTime = CMTime(
                     seconds: Double(frame) / options.frameRate,
                     preferredTimescale: timescale
@@ -331,7 +345,8 @@ enum SyntheticClipFactory {
 
     private static func fill(
         _ pixelBuffer: CVPixelBuffer,
-        color: (r: UInt8, g: UInt8, b: UInt8)
+        color: (r: UInt8, g: UInt8, b: UInt8),
+        quadrants: SyntheticQuadrants?
     ) {
         CVPixelBufferLockBaseAddress(pixelBuffer, [])
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
@@ -346,9 +361,21 @@ enum SyntheticClipFactory {
             let row = bytes + y * bytesPerRow
             for x in 0..<width {
                 let pixel = row + x * 4
-                pixel[0] = color.b
-                pixel[1] = color.g
-                pixel[2] = color.r
+                let chosen: SyntheticColor
+                if let quadrants {
+                    let isTop = y < height / 2
+                    let isLeft = x < width / 2
+                    if isTop {
+                        chosen = isLeft ? quadrants.topLeft : quadrants.topRight
+                    } else {
+                        chosen = isLeft ? quadrants.bottomLeft : quadrants.bottomRight
+                    }
+                } else {
+                    chosen = SyntheticColor(r: color.r, g: color.g, b: color.b)
+                }
+                pixel[0] = chosen.b
+                pixel[1] = chosen.g
+                pixel[2] = chosen.r
                 pixel[3] = 255
             }
         }

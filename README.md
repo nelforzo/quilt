@@ -3,13 +3,13 @@
 A quick native macOS utility: drop a bundle of videos, get one stitched video in chronological order. Multiple drops queue up; one export runs at a time.
 
 - **Specs:** [SPEC.md](SPEC.md)
-- **Status:** In development — core utilities, media inspection, HEVC/AAC export, job queue, and SwiftUI interface complete; app bundling and manual acceptance pending.
+- **Status:** v1 complete — core pipeline, queue, SwiftUI interface, and app bundle script.
 - **Platform:** macOS 14+, Apple Silicon, Swift and AVFoundation. No third-party dependencies.
 
-## Build (planned)
+## Build
 
 ```sh
 swift test
-./scripts/bundle.sh      # produces build/Quilt.app
+./scripts/bundle.sh      # builds build/Quilt.app (release, ad-hoc signed)
 open build/Quilt.app
 ```

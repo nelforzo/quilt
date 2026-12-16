@@ -5,28 +5,44 @@ import SwiftUI
 
 struct ContentView: View {
     let queue: JobQueue
+    let dropHighlight: DropHighlight
     let registerReopen: (@escaping @MainActor () -> Void) -> Void
 
     @Environment(\.openWindow) private var openWindow
 
     init(
         queue: JobQueue,
+        dropHighlight: DropHighlight,
         registerReopen: @escaping (@escaping @MainActor () -> Void) -> Void = { _ in }
     ) {
         self.queue = queue
+        self.dropHighlight = dropHighlight
         self.registerReopen = registerReopen
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            topBar
-            Divider()
-            queueArea
+        ZStack {
+            VStack(spacing: 0) {
+                topBar
+                Divider()
+                queueArea
+            }
+
+            if dropHighlight.isTargeted {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.accentColor, lineWidth: 3)
+                    .padding(4)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
         }
         .background(Color(nsColor: .windowBackgroundColor))
+        .animation(.easeInOut(duration: 0.12), value: dropHighlight.isTargeted)
         .dropDestination(for: URL.self) { urls, _ in
             let _ = queue.enqueue(urls: urls)
             return true
+        } isTargeted: { targeted in
+            dropHighlight.isTargeted = targeted
         }
         .onAppear {
             registerReopen {
@@ -91,7 +107,7 @@ struct ContentView: View {
     @ViewBuilder
     private var queueArea: some View {
         if queue.jobs.isEmpty {
-            DropZone()
+            DropZone(isTargeted: dropHighlight.isTargeted)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {

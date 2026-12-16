@@ -1,5 +1,6 @@
 import AVFoundation
 import AudioToolbox
+import CoreImage
 import CoreMedia
 import CoreVideo
 import Darwin
@@ -38,8 +39,6 @@ public enum ExportService {
         progress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> ExportResult {
         try Task.checkCancellation()
-
-        let prepared = try await CompositionBuilder.build(plan)
 
         let directory = plan.outputDirectory
         var isDirectory: ObjCBool = false
@@ -114,7 +113,7 @@ public enum ExportService {
             writer.startSession(atSourceTime: .zero)
 
             try await encodeVideo(
-                prepared: prepared,
+                plan: plan,
                 input: videoInput,
                 adaptor: pixelBufferAdaptor,
                 writer: writer,
@@ -185,19 +184,134 @@ public enum ExportService {
     }
 
     private static func encodeVideo(
-        prepared: PreparedComposition,
+        plan: StitchPlan,
         input: AVAssetWriterInput,
         adaptor: AVAssetWriterInputPixelBufferAdaptor,
         writer: AVAssetWriter,
         report: (Double) -> Void
     ) async throws {
-        let plan = prepared.plan
+        let frameDuration = CMTime(seconds: 1.0 / plan.frameRate, preferredTimescale: 60_000)
+        let totalFrames = max(1, Int(ceil(plan.totalDuration * plan.frameRate - 1e-9)))
+        let ciContext = CIContext()
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let canvasRect = CGRect(
+            x: 0,
+            y: 0,
+            width: plan.outputCanvas.width,
+            height: plan.outputCanvas.height
+        )
+        let blackImage = CIImage(color: CIColor.black).cropped(to: canvasRect)
+
+        var clipStartTime = 0.0
+        var encodedFrames = 0
+
+        for (clipIndex, clip) in plan.clips.enumerated() {
+            try Task.checkCancellation()
+            let clipEndTime = clipStartTime + clip.duration
+            let isLastClip = clipIndex == plan.clips.count - 1
+            let startFrame = max(0, Int(ceil(clipStartTime * plan.frameRate - 1e-9)))
+            let endFrame = isLastClip
+                ? totalFrames
+                : min(totalFrames, Int(ceil(clipEndTime * plan.frameRate - 1e-9)))
+
+            if endFrame > startFrame {
+                try await encodeClipVideo(
+                    clip: clip,
+                    clipStartTime: clipStartTime,
+                    startFrame: startFrame,
+                    endFrame: endFrame,
+                    plan: plan,
+                    frameDuration: frameDuration,
+                    totalFrames: totalFrames,
+                    ciContext: ciContext,
+                    colorSpace: colorSpace,
+                    blackImage: blackImage,
+                    canvasRect: canvasRect,
+                    input: input,
+                    adaptor: adaptor,
+                    writer: writer,
+                    report: report
+                )
+                encodedFrames += endFrame - startFrame
+            }
+            clipStartTime = clipEndTime
+        }
+
+        guard encodedFrames > 0 else {
+            throw StitchError.encodingFailed("No video frames were produced")
+        }
+        input.markAsFinished()
+    }
+
+    private static func encodeClipVideo(
+        clip: Clip,
+        clipStartTime: Double,
+        startFrame: Int,
+        endFrame: Int,
+        plan: StitchPlan,
+        frameDuration: CMTime,
+        totalFrames: Int,
+        ciContext: CIContext,
+        colorSpace: CGColorSpace,
+        blackImage: CIImage,
+        canvasRect: CGRect,
+        input: AVAssetWriterInput,
+        adaptor: AVAssetWriterInputPixelBufferAdaptor,
+        writer: AVAssetWriter,
+        report: (Double) -> Void
+    ) async throws {
+        let filename = clip.url.lastPathComponent
+        guard FileManager.default.fileExists(atPath: clip.url.path) else {
+            throw StitchError.sourceUnavailable(filename)
+        }
+
+        let asset = AVURLAsset(url: clip.url)
+        let tracks: [AVAssetTrack]
+        do {
+            tracks = try await asset.load(.tracks)
+        } catch {
+            throw StitchError.sourceUnreadable(filename)
+        }
+        guard let videoTrack = tracks.first(where: { $0.mediaType == .video }) else {
+            throw StitchError.sourceUnreadable(filename)
+        }
+
+        let naturalSize: CGSize
+        let preferredTransform: CGAffineTransform
+        do {
+            naturalSize = try await videoTrack.load(.naturalSize)
+            preferredTransform = try await videoTrack.load(.preferredTransform)
+        } catch {
+            throw StitchError.sourceUnreadable(filename)
+        }
+
+        let sourceToCanvas: CGAffineTransform
+        do {
+            let avTransform = try CompositionBuilder.fitTransform(
+                naturalSize: naturalSize,
+                preferredTransform: preferredTransform,
+                canvas: plan.outputCanvas
+            )
+            // AVFoundation track transforms use top-left (y-down) coordinates;
+            // CoreImage uses y-up coordinates. Conjugate by vertical flips so
+            // rotation direction and flips match QuickTime/AVPlayer.
+            let flipInput = CGAffineTransform(
+                a: 1, b: 0, c: 0, d: -1, tx: 0, ty: naturalSize.height
+            )
+            let flipOutput = CGAffineTransform(
+                a: 1, b: 0, c: 0, d: -1, tx: 0, ty: CGFloat(plan.outputCanvas.height)
+            )
+            sourceToCanvas = flipInput.concatenating(avTransform).concatenating(flipOutput)
+        } catch {
+            throw StitchError.sourceUnreadable(filename)
+        }
+
         let reader: AVAssetReader
         do {
-            reader = try AVAssetReader(asset: prepared.composition)
+            reader = try AVAssetReader(asset: asset)
         } catch {
             throw StitchError.encodingFailed(
-                "Could not create video reader: \(error.localizedDescription)"
+                "Could not create video reader for \(filename): \(error.localizedDescription)"
             )
         }
         defer {
@@ -206,70 +320,105 @@ public enum ExportService {
             }
         }
 
-        let output = AVAssetReaderVideoCompositionOutput(
-            videoTracks: [prepared.videoTrack],
-            videoSettings: [
+        let sourceStart = CMTime(seconds: clip.videoStartTime, preferredTimescale: 60_000)
+        let sourceDuration = CMTime(seconds: clip.duration, preferredTimescale: 60_000)
+        reader.timeRange = CMTimeRange(start: sourceStart, duration: sourceDuration)
+
+        let output = AVAssetReaderTrackOutput(
+            track: videoTrack,
+            outputSettings: [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             ]
         )
-        output.videoComposition = prepared.videoComposition
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else {
-            throw StitchError.encodingFailed("Video reader output was not accepted")
+            throw StitchError.encodingFailed("Video reader output was not accepted for \(filename)")
         }
         reader.add(output)
         guard reader.startReading() else {
             throw StitchError.encodingFailed(
-                reader.error?.localizedDescription ?? "Could not start video reader"
+                reader.error?.localizedDescription ?? "Could not start video reader for \(filename)"
             )
         }
 
-        let frameDuration = prepared.videoComposition.frameDuration
-        let frameDurationSeconds = frameDuration.seconds
-        let totalDuration = plan.totalDuration
-        var frameCount = 0
+        var currentSample: (buffer: CMSampleBuffer, time: Double)?
+        var nextSample: (buffer: CMSampleBuffer, time: Double)?
 
-        while let sampleBuffer = output.copyNextSampleBuffer() {
+        func readNextSample() throws -> (buffer: CMSampleBuffer, time: Double)? {
+            while let sampleBuffer = output.copyNextSampleBuffer() {
+                if CMSampleBufferGetImageBuffer(sampleBuffer) != nil {
+                    let presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
+                    let relative = presentationTime.isFinite
+                        ? presentationTime - sourceStart.seconds
+                        : 0
+                    return (sampleBuffer, relative)
+                }
+            }
+            if reader.status == .failed {
+                throw StitchError.encodingFailed(
+                    reader.error?.localizedDescription ?? "Video reading failed for \(filename)"
+                )
+            }
+            return nil
+        }
+
+        currentSample = try readNextSample()
+        guard currentSample != nil else {
+            throw StitchError.sourceUnreadable(filename)
+        }
+        nextSample = try readNextSample()
+
+        let tolerance = 0.0005
+
+        for frameIndex in startFrame..<endFrame {
             try Task.checkCancellation()
+            let localTime = Double(frameIndex) / plan.frameRate - clipStartTime
+
+            while let candidate = nextSample, candidate.time <= localTime + tolerance {
+                currentSample = candidate
+                nextSample = try readNextSample()
+            }
+
+            guard let current = currentSample,
+                  let sourceBuffer = CMSampleBufferGetImageBuffer(current.buffer) else {
+                throw StitchError.sourceUnreadable(filename)
+            }
+
             try await waitUntilReady(input, writer: writer)
             try Task.checkCancellation()
 
-            guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
-                throw StitchError.encodingFailed("Video sample did not contain an image buffer")
+            guard let pool = adaptor.pixelBufferPool else {
+                throw StitchError.encodingFailed("Pixel buffer pool was unavailable")
+            }
+            var outputBuffer: CVPixelBuffer?
+            let poolStatus = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &outputBuffer)
+            guard poolStatus == kCVReturnSuccess, let outputBuffer else {
+                throw StitchError.encodingFailed("Could not create an output pixel buffer")
             }
 
-            // The video composition is sampled at a fixed frame duration. Its
-            // segment boundaries can fall off that grid, so retime frames onto
-            // an exact, contiguous cadence rather than trusting source times.
+            let sourceImage = CIImage(cvPixelBuffer: sourceBuffer)
+            let fitted = sourceImage.transformed(by: sourceToCanvas)
+            let composed = fitted.composited(over: blackImage)
+            ciContext.render(composed, to: outputBuffer, bounds: canvasRect, colorSpace: colorSpace)
+
             let presentationTime = CMTime(
-                value: CMTimeValue(frameCount) * frameDuration.value,
+                value: CMTimeValue(frameIndex) * frameDuration.value,
                 timescale: frameDuration.timescale
             )
-            guard adaptor.append(imageBuffer, withPresentationTime: presentationTime) else {
+            guard adaptor.append(outputBuffer, withPresentationTime: presentationTime) else {
                 throw StitchError.encodingFailed(
                     writer.error?.localizedDescription ?? "Could not append video frame"
                 )
             }
-            frameCount += 1
 
-            if totalDuration > 0 {
-                let timelineProgress = min(
-                    1.0,
-                    (presentationTime.seconds + frameDurationSeconds) / totalDuration
-                )
-                report(max(0, timelineProgress))
-            }
+            report(Double(frameIndex + 1) / Double(totalFrames))
         }
 
-        guard reader.status == .completed else {
+        if reader.status == .failed {
             throw StitchError.encodingFailed(
-                reader.error?.localizedDescription ?? "Video reading did not complete"
+                reader.error?.localizedDescription ?? "Video reading failed for \(filename)"
             )
         }
-        guard frameCount > 0 else {
-            throw StitchError.encodingFailed("No video frames were produced")
-        }
-        input.markAsFinished()
     }
 
     // MARK: - Audio

@@ -8,7 +8,10 @@ struct QuiltApp: App {
 
     var body: some Scene {
         Window("Quilt", id: "main") {
-            ContentView(queue: appDelegate.queue) { reopen in
+            ContentView(
+                queue: appDelegate.queue,
+                dropHighlight: appDelegate.dropHighlight
+            ) { reopen in
                 appDelegate.reopenMainWindow = reopen
             }
             .frame(minWidth: 560, minHeight: 420)
@@ -21,6 +24,7 @@ struct QuiltApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let queue = JobQueue()
+    let dropHighlight = DropHighlight()
     var reopenMainWindow: (@MainActor () -> Void)?
     private var isTerminatingAfterConfirmation = false
 
