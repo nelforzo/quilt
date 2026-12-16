@@ -252,22 +252,17 @@ The picker offers only Max, 1080p, 720p, and 480p. No arbitrary or source-derive
 
 ```
 Package.swift
-Sources/Quilt/
-  QuiltApp.swift            App entry point, window, commands
-  Models/
-    Clip.swift              Clip metadata and validation status
-    Job.swift               Job, state, resolution setting
-  Services/
-    MediaInspector.swift    AVFoundation probe, validation, skip reasons
+Sources/
+  QuiltCore/                Library; pure logic, no SwiftUI or AVFoundation
     Chronology.swift        Timestamp selection and deterministic sort
     ResolutionPlanner.swift Max canvas, display sizes, output canvas
     OutputNamer.swift       Date formatting and collision-free naming
-    CompositionBuilder.swift Composition + video composition assembly
-    ExportService.swift     Read/encode pipeline, progress, cancellation, finalize
-    JobQueue.swift          FIFO queue, single worker, cancellation, quit handling
-  Views/
-    DropZone / QueueList / JobRow / ResolutionPicker
-Tests/QuiltTests/
+  Quilt/                    App executable
+    QuiltApp.swift          App entry point, window, commands
+    Models/                 Clip, Job, queue state
+    Services/               MediaInspector, CompositionBuilder, ExportService, JobQueue
+    Views/                  DropZone, QueueList, JobRow, ResolutionPicker
+Tests/QuiltCoreTests/       Swift Testing suites for the pure units
 scripts/bundle.sh
 ```
 

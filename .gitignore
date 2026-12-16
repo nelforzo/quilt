@@ -4,3 +4,6 @@
 build/
 *.xcodeproj
 DerivedData/
+
+# Local test media
+/202611_videos/
