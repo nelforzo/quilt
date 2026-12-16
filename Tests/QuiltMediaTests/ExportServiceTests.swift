@@ -668,6 +668,42 @@ private struct OutputMediaInfo {
         }
     }
 
+    @Test func longAudioAndVideoExportCompletesWithoutWriterStall() async throws {
+        try await withTemporaryDirectory { directory in
+            var options = SyntheticClipOptions()
+            options.width = 320
+            options.height = 240
+            options.duration = 7.0
+            options.frameRate = 30
+            options.includeAudio = false
+            options.color = (30, 70, 220)
+            options.creationDate = "2025-06-01T12:00:00Z"
+            let first = try await writeAndInspect(
+                url: directory.appendingPathComponent("first.mov"),
+                options: options
+            )
+            options.creationDate = "2025-06-02T12:00:00Z"
+            let second = try await writeAndInspect(
+                url: directory.appendingPathComponent("second.mov"),
+                options: options
+            )
+
+            let plan = try CompositionBuilder.makePlan(for: [first, second], setting: .max)
+            #expect(plan.totalDuration > 13.5)
+            let recorder = ProgressRecorder()
+            let result = try await ExportService.export(plan: plan) { value in
+                recorder.append(value)
+            }
+
+            let info = try await mediaInfo(for: result.outputURL)
+            expectHEVCAndAAC(info)
+            #expect(abs(info.videoDuration - plan.totalDuration) <= 1.0 / plan.frameRate + 0.001)
+            #expect(abs((info.audioDuration ?? 0) - plan.totalDuration) <= 1.0 / plan.frameRate + 0.001)
+            #expect(recorder.values.last == 1.0)
+            #expect(try partialFiles(in: directory).isEmpty)
+        }
+    }
+
     @Test func unwritableDestinationFailsBeforeEncoding() async throws {
         try await withTemporaryDirectory { directory in
             var options = SyntheticClipOptions()

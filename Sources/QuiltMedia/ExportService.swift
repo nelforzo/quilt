@@ -27,6 +27,65 @@ public struct ExportResult: Sendable, Equatable {
     }
 }
 
+private final class WriterContext: @unchecked Sendable {
+    let writer: AVAssetWriter
+    let videoInput: AVAssetWriterInput
+    let audioInput: AVAssetWriterInput
+    let pixelBufferAdaptor: AVAssetWriterInputPixelBufferAdaptor
+
+    init(
+        writer: AVAssetWriter,
+        videoInput: AVAssetWriterInput,
+        audioInput: AVAssetWriterInput,
+        pixelBufferAdaptor: AVAssetWriterInputPixelBufferAdaptor
+    ) {
+        self.writer = writer
+        self.videoInput = videoInput
+        self.audioInput = audioInput
+        self.pixelBufferAdaptor = pixelBufferAdaptor
+    }
+}
+
+private final class ProgressReporter: @unchecked Sendable {
+    private let lock = NSLock()
+    private let progress: (@Sendable (Double) -> Void)?
+    private var lastReported = -1.0
+    private var finished = false
+
+    init(progress: (@Sendable (Double) -> Void)?) {
+        self.progress = progress
+    }
+
+    func report(_ value: Double) {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
+        let clamped = min(0.999, max(0, value))
+        guard clamped - lastReported >= 0.01 else {
+            lock.unlock()
+            return
+        }
+        lastReported = clamped
+        let callback = progress
+        lock.unlock()
+        callback?(clamped)
+    }
+
+    func finish() {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
+        finished = true
+        let callback = progress
+        lock.unlock()
+        callback?(1.0)
+    }
+}
+
 /// Encodes a stitch plan to HEVC/AAC MP4, reports progress, supports task
 /// cancellation, and finalizes with a temporary file plus an atomic move.
 public enum ExportService {
@@ -96,13 +155,13 @@ public enum ExportService {
         }
         writer.add(audioInput)
 
-        var lastReportedProgress = -1.0
-        func report(_ value: Double) {
-            let clamped = min(0.999, max(0, value))
-            guard clamped - lastReportedProgress >= 0.01 else { return }
-            lastReportedProgress = clamped
-            progress?(clamped)
-        }
+        let reporter = ProgressReporter(progress: progress)
+        let context = WriterContext(
+            writer: writer,
+            videoInput: videoInput,
+            audioInput: audioInput,
+            pixelBufferAdaptor: pixelBufferAdaptor
+        )
 
         do {
             guard writer.startWriting() else {
@@ -112,21 +171,28 @@ public enum ExportService {
             }
             writer.startSession(atSourceTime: .zero)
 
-            try await encodeVideo(
-                plan: plan,
-                input: videoInput,
-                adaptor: pixelBufferAdaptor,
-                writer: writer,
-                report: { value in report(0.9 * value) }
-            )
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    try await encodeVideo(
+                        plan: plan,
+                        input: context.videoInput,
+                        adaptor: context.pixelBufferAdaptor,
+                        writer: context.writer,
+                        report: { value in reporter.report(0.9 * value) }
+                    )
+                    context.videoInput.markAsFinished()
+                }
+                group.addTask {
+                    try await encodeAudio(
+                        plan: plan,
+                        input: context.audioInput,
+                        writer: context.writer
+                    )
+                    context.audioInput.markAsFinished()
+                }
+                try await group.waitForAll()
+            }
 
-            try await encodeAudio(
-                plan: plan,
-                input: audioInput,
-                writer: writer
-            )
-
-            audioInput.markAsFinished()
             await writer.finishWriting()
 
             try Task.checkCancellation()
@@ -146,7 +212,7 @@ public enum ExportService {
             )
             finalized = true
             removeSidecarArtifacts(for: tempURL)
-            progress?(1.0)
+            reporter.finish()
             return ExportResult(
                 outputURL: outputURL,
                 duration: plan.totalDuration,
