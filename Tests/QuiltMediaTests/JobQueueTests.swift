@@ -341,8 +341,11 @@ private actor RecordingExporter {
         #expect(prompt.confirmTitle == "Cancel Export")
         #expect(prompt.declineTitle == "Keep")
 
-        await queue.confirmPendingConfirmation()
+        // The alert may dismiss itself before the confirm action runs; the
+        // captured prompt must still cancel the job.
+        queue.declinePendingConfirmation()
         #expect(queue.pendingConfirmation == nil)
+        await queue.confirm(.cancelJob(prompt))
         #expect(!queue.jobs.contains { $0.id == job1 })
 
         await waitUntil(timeout: 5) { queue.unfinishedJobCount == 0 && queue.activeJobID == nil }

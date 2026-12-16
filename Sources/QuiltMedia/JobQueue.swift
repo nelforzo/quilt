@@ -121,6 +121,12 @@ public final class JobQueue {
     /// Performs the action for the currently pending confirmation.
     public func confirmPendingConfirmation() async {
         guard let prompt = pendingConfirmation else { return }
+        await confirm(prompt)
+    }
+
+    /// Performs the action for a specific confirmation prompt. Accepts the
+    /// captured prompt so UI alerts can still act after dismissing themselves.
+    public func confirm(_ prompt: ConfirmationPrompt) async {
         pendingConfirmation = nil
 
         switch prompt {

@@ -267,8 +267,9 @@ Sources/
     Job.swift               Job phases, completion/failure, confirmation prompts
     JobQueue.swift          Observable FIFO queue, worker, cancellation, quit cleanup
   Quilt/                    App executable
-    QuiltApp.swift          App entry point, window, commands
-    Views/                  DropZone, QueueList, JobRow, ResolutionPicker
+    QuiltApp.swift          App entry point, AppDelegate quit handling, window scene
+    ContentView.swift       Top bar, queue list, drop destination, confirmation alert
+    Views/                  DropZone, ResolutionPicker, JobRow, Formatting
 Tests/QuiltCoreTests/       Swift Testing suites for the pure units
 Tests/QuiltMediaTests/      Fixtures plus inspector, composition, export, and queue tests
 scripts/bundle.sh

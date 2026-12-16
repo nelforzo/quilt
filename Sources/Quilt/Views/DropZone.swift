@@ -1,0 +1,30 @@
+import SwiftUI
+
+struct DropZone: View {
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "film.stack")
+                .font(.system(size: 42, weight: .regular))
+                .foregroundStyle(.secondary)
+
+            Text("Drop videos here")
+                .font(.title2.weight(.semibold))
+
+            Text("Each drop becomes one video, stitched in chronological order.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(
+                    Color.secondary.opacity(0.35),
+                    style: StrokeStyle(lineWidth: 2, dash: [8, 6])
+                )
+                .padding(14)
+        )
+        .accessibilityElement(children: .combine)
+    }
+}
