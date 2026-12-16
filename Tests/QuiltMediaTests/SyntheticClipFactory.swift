@@ -15,6 +15,7 @@ struct SyntheticClipOptions {
     var audioSampleRate = 44_100.0
     var audioChannels: UInt32 = 1
     var creationDate: String?
+    var audioToneFrequency: Double = 0
     var color: (r: UInt8, g: UInt8, b: UInt8) = (64, 128, 200)
 }
 
@@ -207,7 +208,9 @@ enum SyntheticClipFactory {
                 frameCount: frameCount,
                 channels: options.audioChannels,
                 sampleRate: options.audioSampleRate,
-                presentationTime: presentationTime
+                presentationTime: presentationTime,
+                toneFrequency: options.audioToneFrequency,
+                toneStartFrame: framesWritten
             )
             guard input.append(sampleBuffer) else {
                 throw SyntheticFixtureError.writerFailed(
@@ -252,10 +255,24 @@ enum SyntheticClipFactory {
         frameCount: Int,
         channels: UInt32,
         sampleRate: Double,
-        presentationTime: CMTime
+        presentationTime: CMTime,
+        toneFrequency: Double,
+        toneStartFrame: Int
     ) throws -> CMSampleBuffer {
         let bytesPerFrame = Int(channels) * MemoryLayout<Int16>.size
-        let dataLength = frameCount * bytesPerFrame
+        var samples = [Int16](repeating: 0, count: frameCount * Int(channels))
+        if toneFrequency > 0 {
+            let amplitude = Double(Int16.max) * 0.3
+            let channelCount = Int(channels)
+            for frame in 0..<frameCount {
+                let time = Double(toneStartFrame + frame) / sampleRate
+                let value = Int16((sin(2.0 * Double.pi * toneFrequency * time) * amplitude).rounded())
+                for channel in 0..<channelCount {
+                    samples[frame * channelCount + channel] = value
+                }
+            }
+        }
+        let dataLength = samples.count * MemoryLayout<Int16>.size
 
         var blockBuffer: CMBlockBuffer?
         let createStatus = CMBlockBufferCreateWithMemoryBlock(
@@ -273,8 +290,7 @@ enum SyntheticClipFactory {
             throw SyntheticFixtureError.audioBufferCreationFailed(createStatus)
         }
 
-        let zeros = [Int16](repeating: 0, count: frameCount * Int(channels))
-        let replaceStatus = zeros.withUnsafeBytes { rawBuffer -> OSStatus in
+        let replaceStatus = samples.withUnsafeBytes { rawBuffer -> OSStatus in
             guard let baseAddress = rawBuffer.baseAddress else {
                 return OSStatus(kCMBlockBufferBadCustomBlockSourceErr)
             }

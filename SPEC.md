@@ -240,7 +240,7 @@ The picker offers only Max, 1080p, 720p, and 480p. No arbitrary or source-derive
 ### 8.1 Platform and build
 
 - Swift 6 toolchain, SwiftPM executable product `Quilt`, macOS deployment target 14.0, Apple Silicon (`arm64`).
-- Frameworks: SwiftUI, AppKit, AVFoundation, CoreMedia, CoreVideo, CoreImage, UniformTypeIdentifiers. No third-party packages and no bundled `ffmpeg`.
+- Frameworks: SwiftUI, AppKit, AVFoundation, CoreMedia, CoreVideo, CoreGraphics, AudioToolbox, VideoToolbox, UniformTypeIdentifiers. No third-party packages and no bundled `ffmpeg`.
 - The machine has Command Line Tools only (no Xcode), so the app must build with `swift build` and be packaged by `scripts/bundle.sh`:
   - Builds the release binary.
   - Creates `build/Quilt.app/Contents/{MacOS,Resources}`.
@@ -260,13 +260,16 @@ Sources/
   QuiltMedia/               Library; AVFoundation media services
     Clip.swift              Clip metadata, skip reasons, inspection result
     MediaInspector.swift    Probe, validation, HDR detection, skip reasons
+    StitchPlan.swift        Resolved plan, errors, export result
+    CompositionBuilder.swift Plan resolution, video composition, fit transforms
+    ExportService.swift     HEVC/AAC encoding, audio assembly, progress, finalization
   Quilt/                    App executable
     QuiltApp.swift          App entry point, window, commands
     Models/                 Job, queue state
-    Services/               CompositionBuilder, ExportService, JobQueue
+    Services/               JobQueue
     Views/                  DropZone, QueueList, JobRow, ResolutionPicker
 Tests/QuiltCoreTests/       Swift Testing suites for the pure units
-Tests/QuiltMediaTests/      Synthetic clip fixtures and inspector tests
+Tests/QuiltMediaTests/      Fixtures, inspector, composition, and export tests
 scripts/bundle.sh
 ```
 
@@ -278,14 +281,14 @@ scripts/bundle.sh
    - Build clips with effective timestamps and reasons for skipped files.
    - Fail early if fewer than two valid clips.
 3. **Plan:** sort clips chronologically; compute display sizes, max canvas, output canvas, and output frame rate with pure functions.
-4. **Build:** create an `AVMutableComposition` with one video track (clips inserted sequentially) and one audio track (audio segments clipped/padded to video durations, empty ranges for silent clips). Build an `AVMutableVideoComposition` with `renderSize` equal to the output canvas, `frameDuration = 1 / outputFPS`, and per-clip fit-and-center transforms over black.
-5. **Encode:** read normalized frames/audio from the composition and write the output with `AVAssetWriter`:
-   - Video input: HEVC Main 8-bit, target bitrate per § 5.4, pixel buffer attributes matching the output canvas.
-   - Audio input: AAC-LC 48 kHz stereo 128 kbps, silence supplied for gaps.
-   - Progress is derived from output presentation time over total duration.
-   - Cancellation stops the reader/writer, deletes the temporary file, and returns promptly.
-   - Using `AVAssetExportSession` is acceptable only if manual verification shows it meets every output requirement; otherwise `AVAssetWriter` is required.
-6. **Finalize:** confirm the writer finished successfully, pick a free final name (regenerate the identifier on collision), atomically move the temporary file into place, and report output size/duration. On any failure or cancellation, delete the temporary file.
+4. **Build:** create an `AVMutableComposition` with one video track (clips inserted sequentially) and an `AVMutableVideoComposition` with `renderSize` equal to the output canvas, `frameDuration = 1 / outputFPS`, and one instruction per clip whose transform uprights and fits the source over black. Audio is not placed in the composition; it is read directly from each source clip during encoding so silence can be generated exactly.
+5. **Encode:** write the output with `AVAssetWriter`:
+   - Video is read through `AVAssetReaderVideoCompositionOutput` and retimed onto an exact contiguous frame cadence starting at zero; this avoids jitter when clip boundaries fall between output frames.
+   - Video input: HEVC Main 8-bit, target bitrate per § 5.4, pixel buffers matching the output canvas, Rec.709 color properties.
+   - Audio is read per clip with `AVAssetReaderTrackOutput` as 48 kHz stereo LPCM; leading/trailing gaps and silent clips are filled with generated silence, and audio is trimmed/padded to clip duration before AAC-LC encoding at 128 kbps.
+   - Progress advances with the encoded video timeline and reaches 100% after audio and finalization.
+   - Cancellation is checked while reading frames/audio and while waiting for writer readiness; it stops the reader/writer and deletes temporary artifacts promptly.
+6. **Finalize:** confirm the writer finished successfully, pick a free final name (regenerate the identifier on collision), atomically move the temporary file into place without overwriting, remove any AVAssetWriter network-optimization sidecar files, and report output size/duration. On any failure or cancellation, delete the temporary file and sidecars.
 
 All inspection, composition, and encoding work runs off the main actor. UI state is owned by a `@MainActor` observable model. A single worker consumes jobs FIFO; canceling the active job cancels its worker task and waits for cleanup before starting the next job.
 
