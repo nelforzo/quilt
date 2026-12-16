@@ -57,6 +57,7 @@ The design favors a fast workflow (drop and forget), good output quality at smal
 ### 4.2 Drops and jobs
 
 - Valid dropped items are regular files. Folders, symlinks to folders, and non-file items are ignored.
+- If no regular files remain after filtering, the drop creates no job.
 - Duplicate file URLs within the same drop are included once (first occurrence kept).
 - A drop immediately appends one job in **Waiting** state, at the end of the queue. Nothing blocks the drop.
 - A job needs at least two clips; this is validated when the job starts (§ 5.1). A drop with fewer than two valid clips ends as **Failed** with a clear reason and creates no output.
@@ -257,19 +258,19 @@ Sources/
     Chronology.swift        Timestamp selection and deterministic sort
     ResolutionPlanner.swift Max canvas, display sizes, output canvas
     OutputNamer.swift       Date formatting and collision-free naming
-  QuiltMedia/               Library; AVFoundation media services
+  QuiltMedia/               Library; AVFoundation media services and queue engine
     Clip.swift              Clip metadata, skip reasons, inspection result
     MediaInspector.swift    Probe, validation, HDR detection, skip reasons
     StitchPlan.swift        Resolved plan, errors, export result
     CompositionBuilder.swift Plan resolution, video composition, fit transforms
     ExportService.swift     HEVC/AAC encoding, audio assembly, progress, finalization
+    Job.swift               Job phases, completion/failure, confirmation prompts
+    JobQueue.swift          Observable FIFO queue, worker, cancellation, quit cleanup
   Quilt/                    App executable
     QuiltApp.swift          App entry point, window, commands
-    Models/                 Job, queue state
-    Services/               JobQueue
     Views/                  DropZone, QueueList, JobRow, ResolutionPicker
 Tests/QuiltCoreTests/       Swift Testing suites for the pure units
-Tests/QuiltMediaTests/      Fixtures, inspector, composition, and export tests
+Tests/QuiltMediaTests/      Fixtures plus inspector, composition, export, and queue tests
 scripts/bundle.sh
 ```
 
