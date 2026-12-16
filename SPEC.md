@@ -274,7 +274,6 @@ Tests/QuiltCoreTests/       Swift Testing suites for the pure units
 Tests/QuiltMediaTests/      Fixtures plus inspector, composition, export, and queue tests
 design/AppIcon.icns         App icon bundle resource (ad-hoc bundle)
 design/AppIcon.png          Optimized 1024px masked icon source
-design/app-icon-prompt.md   Image generation prompt for the icon
 scripts/bundle.sh
 ```
 
